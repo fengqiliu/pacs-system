@@ -2,27 +2,30 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Build and Development Commands
+## Build Commands
 
-### Backend (Spring Boot + Gradle)
+### Backend (Spring Boot 3 + Java 21)
 
 ```bash
 cd backend
 
-# Run development server (port 8080)
-gradlew.bat bootRun
+# Run development server
+./gradlew bootRun          # Linux/Mac
+gradlew.bat bootRun        # Windows
 
-# Build production JAR
-gradlew.bat build
+# Build production jar
+./gradlew build
 
 # Run tests
-gradlew.bat test
+./gradlew test
 
-# Clean build artifacts
-gradlew.bat clean
+# Run single test class
+./gradlew test --tests com.pacs.system.SomeTestClass
 ```
 
-### Frontend (React + TypeScript + Vite)
+**Ports**: API on `8080`, DICOM SCP on `11112`
+
+### Frontend (React 18 + TypeScript + Vite)
 
 ```bash
 cd frontend
@@ -30,54 +33,75 @@ cd frontend
 # Install dependencies
 npm install
 
-# Run development server (port 3000)
+# Run development server
 npm run dev
 
-# Build production bundle
+# Build production
 npm run build
 
-# Run linter
+# Lint
 npm run lint
 ```
 
+**Port**: `3000`
+
 ## Architecture Overview
 
-This is a PACS (Picture Archiving and Communication System) for medical imaging with:
-
-- **Backend**: Spring Boot 3.4.3, Java 21, Spring Data JPA, Spring Security, JWT, dcm4che 5.32.1 (DICOM)
-- **Frontend**: React 18, TypeScript, Vite 5, Ant Design 5, Cornerstone.js (medical image viewing)
-- **Database**: MySQL 8.0 (primary), Redis 6.0+ (cache)
-- **DICOM**: C-STORE SCP on port 11112
-
-### Layer Architecture
-
-**Backend** (`backend/src/main/java/com/pacs/system/`):
-- `controller/` - REST API endpoints (Auth, Patient, Study, Dicom)
-- `service/` - Business logic
-- `repository/` - JPA repositories (Patient, Study, Series, Instance, User)
-- `entity/` - JPA entities
-- `dto/` - Data transfer objects (DTOs, ApiResponse, error codes)
-- `config/` - Configuration and exception handling
-- `dicom/` - DICOM file handling (DcmService, DicomScpService, DicomMetadata)
-
-**Frontend** (`frontend/src/`):
-- `pages/` - Route components (Login, StudyList, StudyDetail, PatientList, ImageViewer, Report)
-- `components/` - Shared components (Layout)
-- `services/` - API client (axios-based with TypeScript types)
-- `utils/` - Utilities including Cornerstone.js integration
-- `styles/` - Global styles
-
-### Data Model
+This is a **PACS (Picture Archiving and Communication System)** medical imaging application with:
 
 ```
-Patient (1) ──< Study (1) ──< Series (1) ──< Instance
-User (independent, for authentication)
+┌─────────────────────────────────────────────────────────┐
+│  Frontend: React 18 + TypeScript + Ant Design 5         │
+│  - Cornerstone.js for DICOM viewing                     │
+│  - Zustand for state management                         │
+└─────────────────────────────────────────────────────────┘
+                          ↕ HTTP/REST
+┌─────────────────────────────────────────────────────────┐
+│  Backend: Spring Boot 3.4.3 + Java 21                   │
+│  - Spring Data JPA | Spring Security | JWT              │
+│  - dcm4che 5.31.0 for DICOM processing                  │
+└─────────────────────────────────────────────────────────┘
+                   ↕              ↕
+           ┌──────────┐    ┌──────────┐
+           │  MySQL   │    │  Redis   │
+           └──────────┘    └──────────┘
 ```
+
+### Backend Structure
+
+```
+backend/src/main/java/com/pacs/system/
+├── PacsSystemApplication.java       # Entry point
+├── config/                          # SecurityConfig, GlobalExceptionHandler
+├── controller/                      # REST controllers (Auth, Patient, Study, Dicom)
+├── service/                         # Business logic (AuthService, PatientService, StudyService)
+├── repository/                      # JPA repositories
+├── entity/                          # JPA entities (Patient, Study, Series, Instance, User)
+├── dto/                             # DTOs and ApiResponse wrapper
+├── security/                        # JWT auth (JwtTokenProvider, JwtAuthenticationFilter)
+└── dicom/                           # DICOM handling (DicomService, DicomScpService)
+```
+
+### Core Domain Model
+
+- **Patient** → has many **Study** → has many **Series** → has many **Instance**
+- **User** → system users with roles (ADMIN/DOCTOR/TECHNICIAN/VIEWER)
+
+### Key Technologies
+
+| Layer | Technology |
+|-------|------------|
+| Backend | Java 21, Spring Boot 3.4.3, Spring Data JPA, Spring Security |
+| DICOM | dcm4che 5.31.0 (core, image, imageio, net) |
+| Auth | JWT (jjwt 0.12.5) |
+| Database | MySQL 8.0+ (primary), PostgreSQL (optional) |
+| Cache | Redis 6.0+ |
+| Frontend | React 18, TypeScript, Vite 5, Ant Design 5 |
+| DICOM Viewer | Cornerstone.js 2.6.1 |
 
 ## API Conventions
 
-All API responses follow this format:
-
+All responses use unified format:
 ```json
 {
   "success": true,
@@ -89,40 +113,13 @@ All API responses follow this format:
 }
 ```
 
-Error codes:
-- `0` - Success
-- `SYS_000_0001` - System error (500)
-- `SYS_000_0002` - Invalid parameter (400)
-- `SYS_000_0003` - Unauthorized (401)
-- `SYS_000_0004` - Forbidden (403)
-- `SYS_000_0005` - Not found (404)
-- `PAT_002_*` - Patient-related errors
-- `STD_003_*` - Study-related errors
-- `SER_004_*` - Series-related errors
-- `DCM_005_*` - DICOM-related errors
+Error codes follow pattern: `SYS_XXX_XXXX` (system), `PAT_XXX_XXXX` (patient), `STD_XXX_XXXX` (study), `DCM_XXX_XXXX` (DICOM)
 
 ## Configuration
 
-### Key Ports
-- Backend API: **8080**
-- Frontend dev server: **3000**
-- DICOM SCP: **11112**
+Key config in `backend/src/main/resources/application.yml`:
+- Database: MySQL on `localhost:3306`, database `pacs_db`
+- DICOM storage: `D:/dicom-storage` (configurable via `DICOM_STORAGE_PATH`)
+- JWT secret: Must be changed in production
 
-### Default Credentials
-```
-Username: admin
-Password: admin
-```
-
-### Environment Variables
-- `DB_PASSWORD` - Database password (default: root)
-- `REDIS_PASSWORD` - Redis password
-- `JWT_SECRET` - JWT signing key
-- `DICOM_STORAGE_PATH` - DICOM file storage path (default: D:/dicom-storage)
-
-## Documentation
-
-- `README.md` - Project overview
-- `QWEN.md` - Architecture and development standards
-- `docs/API.md` - Complete API reference
-- `docs/DATABASE.md` - Database schema details
+Default credentials: `admin` / `admin`
