@@ -44,12 +44,12 @@ dependencies {
     runtimeOnly 'org.postgresql:postgresql'
     
     // DICOM Support - dcm4che (主流 DICOM 库)
-    implementation 'org.dcm4che:dcm4che-core:5.32.1'
-    implementation 'org.dcm4che:dcm4che-image:5.32.1'
-    implementation 'org.dcm4che:dcm4che-imageio:5.32.1'
-    implementation 'org.dcm4che:dcm4che-dcmr:5.32.1'
-    implementation 'org.dcm4che:dcm4che-dict:5.32.1'
-    implementation 'org.dcm4che:dcm4che-net:5.32.1'
+    implementation 'org.dcm4che:dcm4che-core:5.31.0'
+    implementation 'org.dcm4che:dcm4che-image:5.31.0'
+    implementation 'org.dcm4che:dcm4che-imageio:5.31.0'
+    implementation 'org.dcm4che:dcm4che-dcmr:5.31.0'
+    implementation 'org.dcm4che:dcm4che-dict:5.31.0'
+    implementation 'org.dcm4che:dcm4che-net:5.31.0'
     
     // JWT
     implementation 'io.jsonwebtoken:jjwt-api:0.12.5'
