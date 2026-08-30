@@ -19,6 +19,25 @@
 | `zabbix/deploy/make_probe_dataset.py` | 生成合成 DICOM 测试影像（零真实患者数据） | 6.5 / 10.4 |
 | `grafana/D1-pacs-overview.json` | D1 全局运营总览大屏 | 9.5 / 附录 C |
 
+### 二期（RUM 与 AI 异常检测，见[附录 F](../docs/appendix/F-二期RUM与AI异常检测设计.md)）
+
+| 路径 | 说明 | 对应章节 |
+| --- | --- | --- |
+| `rum/pacs-rum-sdk.js` | 阅片器 RUM 前端 SDK：TTFI/掉帧/错误埋点、会话级采样、路由模板化与脱敏、断网缓冲、远程 kill switch | F.4 / F.8 |
+| `rum/rum_gateway.py` | RUM 采集网关：白名单校验 → 二次脱敏 → 1 分钟聚合 → `zabbix_sender`；**含 30 项脱敏与聚合自测** | F.5 |
+| `rum/clickhouse_schema.sql` | RUM 明细表、两个聚合物化视图与 PHI 抽样审计 SQL | F.6 |
+| `ai/anomaly_detector.py` | 异常检测：季节基线 + 群体离群 + 缓慢劣化，输出异常分数回写 Zabbix；**含 29 项合成数据自测** | F.12~F.17 |
+
+```bash
+# 二期示例自测（无需任何外部依赖，可直接跑）
+python3 rum/rum_gateway.py --selftest
+python3 ai/anomaly_detector.py --selftest
+
+# 启动参考网关 / 端到端打分
+python3 rum/rum_gateway.py --serve --port 8081
+python3 ai/anomaly_detector.py --score --input series.json --send
+```
+
 ## 快速验证（POC）
 
 ```bash
@@ -51,6 +70,9 @@ pip install pynetdicom pydicom
 2. `pacs_biz_collector.py` 中的 SQL 只允许 `COUNT/SUM/分位` 聚合，**不得 SELECT 任何患者标识列**；
 3. 监控账号连接**只读副本**，且仅授予聚合视图的 `SELECT` 权限；
 4. 告警消息模板使用固定字段，不透传文本型监控项原始值；
-5. 提交模板/脚本前，CI 会扫描 `patient`、`accession`、`studyuid` 等高风险关键字并阻断合并。
+5. 提交模板/脚本前，CI 会扫描 `patient`、`accession`、`studyuid` 等高风险关键字并阻断合并；
+6. **RUM 是 PHI 风险最高的模块**：阅片器 URL、页面标题、错误堆栈天然带患者与检查标识。
+   `rum_gateway.py` 的脱敏与白名单是纯函数并自带回归用例，任何字段白名单变更都需安全会签
+   并重跑 `--selftest`；服务端脱敏是最后一道闸，**不可依赖前端**。
 
 详见方案 10.4 节《医疗数据合规红线》。

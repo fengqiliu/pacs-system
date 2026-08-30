@@ -18,11 +18,13 @@
 | [附录 C · 可视化大屏设计规格](docs/appendix/C-可视化大屏设计规格.md) | 10 张大屏的面板级设计、视觉规范、轮播编排 |
 | [附录 D · 部署与性能调优参数](docs/appendix/D-部署与性能调优参数.md) | Server/Proxy/PostgreSQL/TimescaleDB/前端调优参数与上线检查清单 |
 | [附录 E · 实施计划与验收标准](docs/appendix/E-实施计划与验收标准.md) | 阶段出口条件、47 条测试用例、验收标准、纳管 SOP |
+| [附录 F · 二期：RUM 与 AI 异常检测](docs/appendix/F-二期RUM与AI异常检测设计.md) | 真实用户体验监控（含 PHI 红线）、异常检测分层策略与上线三阶段 |
 
 ### 示例代码
 
 见 [`examples/`](examples/README.md)：DICOM 拨测脚本、业务指标采集器、Browser 合成拨测、
-Zabbix 模板 YAML、企业微信告警 Webhook、Grafana 大屏 JSON、POC 环境编排。
+Zabbix 模板 YAML、企业微信告警 Webhook、Grafana 大屏 JSON、POC 环境编排；
+二期的 RUM SDK / 采集网关 / ClickHouse 表结构 / 异常检测服务（后两者自带自测）。
 
 ### 方案要点
 
@@ -34,3 +36,5 @@ Zabbix 模板 YAML、企业微信告警 Webhook、Grafana 大屏 JSON、POC 环�
 - **告警降噪闭环**：触发器依赖树、维护窗口、Cause/Symptom 归并、三级升级、白名单自愈。
 - **可视化分层下钻**：10 张大屏（Grafana + Zabbix 原生），从全局总览三次点击定位根因。
 - **医疗数据合规红线**：监控链路零 PHI —— 禁采清单、采集侧脱敏、合成拨测数据、CI 关键字阻断。
+- **二期（附录 F）**：RUM 补上"真实医生 · 真实影像 · 真实终端"的体验长尾，AI 异常检测补上
+  周期性与多租户个性带来的阈值失效 —— 且 AI 只产出异常分数，告警仍由 Zabbix 统一裁决。
