@@ -1,0 +1,312 @@
+# ---------------------------------------------------------------------------
+# 模板：T-BIZ-DICOM-Endpoint —— 云 PACS DICOM 服务拨测
+# 适用：云端 DICOM SCP、院内 DICOM 网关
+# 依赖：examples/zabbix/scripts/dicom_probe.py 部署于 Server/Proxy 的 ExternalScripts 目录
+# 导入：zabbix 前端 → 数据采集 → 模板 → 导入，或 API configuration.import
+# 版本基线：Zabbix 7.0（导入前请核对目标环境版本号字段）
+# ---------------------------------------------------------------------------
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 'c771a96b6a544a2b8bab0f62a83db189'
+      name: 'Templates/PACS'
+  templates:
+    - uuid: 'e9cb2c6e4016405990c027a7db8ba8ae'
+      template: 'T-BIZ-DICOM-Endpoint'
+      name: 'PACS DICOM Endpoint by external probe'
+      description: |
+        对 DICOM SCP 执行 C-ECHO/C-FIND/C-STORE/C-MOVE 拨测。
+        合规约束：仅使用合成测试数据与专用测试 AE，输出不含任何患者标识。
+      groups:
+        - name: 'Templates/PACS'
+      macros:
+        - macro: '{$DICOM.HOST}'
+          value: '{HOST.CONN}'
+          description: '被测 SCP 地址'
+        - macro: '{$DICOM.PORT}'
+          value: '11112'
+        - macro: '{$DICOM.AET}'
+          value: 'PACS_SCP'
+          description: '被测 AE Title'
+        - macro: '{$DICOM.CALLING_AET}'
+          value: 'ZBX_PROBE'
+        - macro: '{$DICOM.CHECKS}'
+          value: 'tcp,cecho'
+          description: '常规周期检查项；重型检查由单独监控项承担'
+        - macro: '{$DICOM.PROBE.INTERVAL}'
+          value: '1m'
+        - macro: '{$DICOM.HEAVY.INTERVAL}'
+          value: '5m'
+        - macro: '{$DICOM.CECHO.RTT.WARN}'
+          value: '2'
+        - macro: '{$DICOM.CFIND.RTT.WARN}'
+          value: '3'
+        - macro: '{$DICOM.PROBE.ENABLED}'
+          value: '1'
+          description: '应急开关：置 0 可停用拨测'
+      items:
+        # ---------------- 主项：轻量拨测（TCP + C-ECHO） ----------------
+        - uuid: '1f0bd1c5aae9413193877583936d3d1c'
+          name: 'DICOM: 拨测原始结果 (轻量)'
+          type: EXTERNAL
+          key: 'dicom_probe.py[-H,{$DICOM.HOST},-P,{$DICOM.PORT},-A,{$DICOM.AET},-c,{$DICOM.CALLING_AET},--checks,{$DICOM.CHECKS}]'
+          delay: '{$DICOM.PROBE.INTERVAL}'
+          history: 7d
+          trends: '0'
+          value_type: TEXT
+          timeout: 30s
+          description: '一次执行返回全部拨测结果 JSON，由依赖项拆分'
+          tags:
+            - tag: component
+              value: dicom
+            - tag: layer
+              value: business
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var d = JSON.parse(value);
+                  if (d.fatal) { throw 'probe fatal: ' + d.fatal; }
+                  return value;
+        # ---------------- 主项：重型拨测（C-FIND / C-STORE / C-MOVE） ----------------
+        - uuid: '14be251176444603aaf766a33b604511'
+          name: 'DICOM: 拨测原始结果 (重型)'
+          type: EXTERNAL
+          key: 'dicom_probe.py[-H,{$DICOM.HOST},-P,{$DICOM.PORT},-A,{$DICOM.AET},-c,{$DICOM.CALLING_AET},--checks,cfind]'
+          delay: '{$DICOM.HEAVY.INTERVAL}'
+          history: 7d
+          trends: '0'
+          value_type: TEXT
+          timeout: 30s
+          tags:
+            - tag: component
+              value: dicom
+        # ---------------- 依赖项 ----------------
+        - uuid: 'd35fd9abfd3744fe8e98482af1e7e1de'
+          name: 'DICOM: C-ECHO 状态'
+          type: DEPENDENT
+          key: 'pacs.dicom.cecho.status'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 750d
+          description: '0=成功，非 0 为 DIMSE 状态码或探测错误（-1 异常 / -2 降级）'
+          master_item:
+            key: 'dicom_probe.py[-H,{$DICOM.HOST},-P,{$DICOM.PORT},-A,{$DICOM.AET},-c,{$DICOM.CALLING_AET},--checks,{$DICOM.CHECKS}]'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.cecho.success'
+            - type: JAVASCRIPT
+              parameters:
+                - 'return value == 1 ? 0 : 1;'
+          valuemap:
+            name: 'DICOM probe status'
+          tags:
+            - tag: component
+              value: dicom
+            - tag: sli
+              value: SLI-07
+        - uuid: '33b8a899bbe9407fa1ef69c6ff0205eb'
+          name: 'DICOM: C-ECHO 往返时延'
+          type: DEPENDENT
+          key: 'pacs.dicom.cecho.rtt'
+          value_type: FLOAT
+          units: s
+          history: 90d
+          trends: 750d
+          master_item:
+            key: 'dicom_probe.py[-H,{$DICOM.HOST},-P,{$DICOM.PORT},-A,{$DICOM.AET},-c,{$DICOM.CALLING_AET},--checks,{$DICOM.CHECKS}]'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.cecho.rtt_ms'
+            - type: MULTIPLIER
+              parameters:
+                - '0.001'
+          tags:
+            - tag: component
+              value: dicom
+        - uuid: '3a577e58f5d247bc898bb4e62d81e687'
+          name: 'DICOM: TCP 端口连通性'
+          type: DEPENDENT
+          key: 'pacs.dicom.tcp.status'
+          value_type: UNSIGNED
+          history: 30d
+          trends: 400d
+          description: '用于区分“网络不通”与“DICOM 服务异常”'
+          master_item:
+            key: 'dicom_probe.py[-H,{$DICOM.HOST},-P,{$DICOM.PORT},-A,{$DICOM.AET},-c,{$DICOM.CALLING_AET},--checks,{$DICOM.CHECKS}]'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.tcp.success'
+          tags:
+            - tag: component
+              value: dicom
+        - uuid: '3395b6e449514e71a95e2527b39917fe'
+          name: 'DICOM: 拨测降级标记'
+          type: DEPENDENT
+          key: 'pacs.dicom.probe.degraded'
+          value_type: UNSIGNED
+          history: 30d
+          trends: '0'
+          description: '1 表示探测器缺少 pynetdicom，仅做了 TCP 探测'
+          master_item:
+            key: 'dicom_probe.py[-H,{$DICOM.HOST},-P,{$DICOM.PORT},-A,{$DICOM.AET},-c,{$DICOM.CALLING_AET},--checks,{$DICOM.CHECKS}]'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.degraded'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          tags:
+            - tag: component
+              value: monitoring-self
+        - uuid: '2c7e752e7092430e95df00c81e6000f7'
+          name: 'DICOM: C-FIND 状态'
+          type: DEPENDENT
+          key: 'pacs.dicom.cfind.status'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 750d
+          master_item:
+            key: 'dicom_probe.py[-H,{$DICOM.HOST},-P,{$DICOM.PORT},-A,{$DICOM.AET},-c,{$DICOM.CALLING_AET},--checks,cfind]'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.cfind.success'
+            - type: JAVASCRIPT
+              parameters:
+                - 'return value == 1 ? 0 : 1;'
+          tags:
+            - tag: component
+              value: dicom
+            - tag: sli
+              value: SLI-08
+        - uuid: 'fca02226fbe74643ad195058fa7d29ab'
+          name: 'DICOM: C-FIND 耗时'
+          type: DEPENDENT
+          key: 'pacs.dicom.cfind.rtt'
+          value_type: FLOAT
+          units: s
+          history: 90d
+          trends: 750d
+          master_item:
+            key: 'dicom_probe.py[-H,{$DICOM.HOST},-P,{$DICOM.PORT},-A,{$DICOM.AET},-c,{$DICOM.CALLING_AET},--checks,cfind]'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.cfind.rtt_ms'
+            - type: MULTIPLIER
+              parameters:
+                - '0.001'
+          tags:
+            - tag: component
+              value: dicom
+        - uuid: '2e2463dc04454398bbbd39394a37b588'
+          name: 'DICOM: C-FIND 匹配条数'
+          type: DEPENDENT
+          key: 'pacs.dicom.cfind.count'
+          value_type: UNSIGNED
+          history: 30d
+          trends: 400d
+          description: '测试 Study 应始终可查到，返回 0 说明测试数据缺失或索引异常'
+          master_item:
+            key: 'dicom_probe.py[-H,{$DICOM.HOST},-P,{$DICOM.PORT},-A,{$DICOM.AET},-c,{$DICOM.CALLING_AET},--checks,cfind]'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.cfind.matched'
+          tags:
+            - tag: component
+              value: dicom
+      valuemaps:
+        - uuid: 'ce3d79b4c39944e290950c15f62a3cb8'
+          name: 'DICOM probe status'
+          mappings:
+            - value: '0'
+              newvalue: 'Success'
+            - value: '1'
+              newvalue: 'Failed'
+      triggers:
+        - uuid: '7d56bbd6df1b43dab26dd2aa2e0bd4d4'
+          expression: 'count(/T-BIZ-DICOM-Endpoint/pacs.dicom.cecho.status,#3,"eq",1)>=2 and {$DICOM.PROBE.ENABLED}=1'
+          recovery_mode: RECOVERY_EXPRESSION
+          recovery_expression: 'count(/T-BIZ-DICOM-Endpoint/pacs.dicom.cecho.status,#3,"eq",0)=3'
+          name: 'DICOM 服务不可用（C-ECHO 连续失败）'
+          priority: DISASTER
+          description: |
+            连续 2 次 C-ECHO 失败，DICOM 接收/查询能力中断。
+            处置：① 查看 TCP 连通性区分网络与服务；② 检查 SCP 进程与关联数上限；
+            ③ 检查 AE 白名单配置；④ 参见 Runbook RB-DICOM-001。
+          manual_close: 'NO'
+          tags:
+            - tag: service
+              value: '影像接收'
+            - tag: sli
+              value: SLI-07
+            - tag: impact
+              value: all-tenant
+            - tag: owner
+              value: sre-team
+            - tag: runbook
+              value: RB-DICOM-001
+        - uuid: '14233d11f0b74d5bab082df3af148db2'
+          expression: 'avg(/T-BIZ-DICOM-Endpoint/pacs.dicom.cecho.rtt,10m)>{$DICOM.CECHO.RTT.WARN}'
+          recovery_expression: 'avg(/T-BIZ-DICOM-Endpoint/pacs.dicom.cecho.rtt,10m)<{$DICOM.CECHO.RTT.WARN}*0.8'
+          recovery_mode: RECOVERY_EXPRESSION
+          name: 'DICOM 响应缓慢（C-ECHO RTT 超阈值）'
+          priority: AVERAGE
+          dependencies:
+            - name: 'DICOM 服务不可用（C-ECHO 连续失败）'
+              expression: 'count(/T-BIZ-DICOM-Endpoint/pacs.dicom.cecho.status,#3,"eq",1)>=2 and {$DICOM.PROBE.ENABLED}=1'
+              recovery_expression: 'count(/T-BIZ-DICOM-Endpoint/pacs.dicom.cecho.status,#3,"eq",0)=3'
+          tags:
+            - tag: service
+              value: '影像接收'
+            - tag: owner
+              value: sre-team
+            - tag: runbook
+              value: RB-DICOM-002
+        - uuid: '57aa10deb43243bfafe3c820c0084fcc'
+          expression: 'last(/T-BIZ-DICOM-Endpoint/pacs.dicom.cfind.status)<>0'
+          name: 'DICOM 查询失败（C-FIND）'
+          priority: HIGH
+          dependencies:
+            - name: 'DICOM 服务不可用（C-ECHO 连续失败）'
+              expression: 'count(/T-BIZ-DICOM-Endpoint/pacs.dicom.cecho.status,#3,"eq",1)>=2 and {$DICOM.PROBE.ENABLED}=1'
+              recovery_expression: 'count(/T-BIZ-DICOM-Endpoint/pacs.dicom.cecho.status,#3,"eq",0)=3'
+          tags:
+            - tag: service
+              value: '影像检索'
+            - tag: sli
+              value: SLI-08
+            - tag: owner
+              value: sre-team
+            - tag: runbook
+              value: RB-DICOM-003
+        - uuid: 'c4b2eb6d94a047aba27dcd65eb8a3c9e'
+          expression: 'last(/T-BIZ-DICOM-Endpoint/pacs.dicom.probe.degraded)=1'
+          name: '拨测能力降级（探测器缺少 DICOM 依赖）'
+          priority: WARNING
+          description: '拨测节点未安装 pynetdicom/pydicom，当前仅做 TCP 探测，存在监控盲区。'
+          tags:
+            - tag: service
+              value: '监控自身'
+            - tag: impact
+              value: blind-spot
+            - tag: owner
+              value: sre-team
+        - uuid: 'e0f5bb95df64405cb4c864940c5179fc'
+          expression: 'nodata(/T-BIZ-DICOM-Endpoint/pacs.dicom.cecho.status,10m)=1 and {$DICOM.PROBE.ENABLED}=1'
+          name: 'DICOM 拨测数据中断（采集侧异常）'
+          priority: HIGH
+          description: '拨测脚本无输出，可能是脚本异常、超时或 Proxy 故障 —— 属监控盲区，需立即处理。'
+          tags:
+            - tag: service
+              value: '监控自身'
+            - tag: impact
+              value: blind-spot
+            - tag: owner
+              value: sre-team

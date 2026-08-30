@@ -1,0 +1,135 @@
+# ---------------------------------------------------------------------------
+# 云 PACS 监控 POC 环境（单机验证用，非生产架构）
+#
+# 用途：验证模板导入、拨测脚本、依赖项预处理、大屏渲染的最小可用环境。
+# 生产部署见 docs/appendix/D-部署与性能调优参数.md（HA + Patroni + Proxy Group）。
+#
+# 启动：
+#   cp .env.example .env && 修改口令
+#   docker compose -f docker-compose.poc.yml up -d
+#   前端 http://<host>:8080  (Admin / zabbix)  Grafana http://<host>:3000
+# ---------------------------------------------------------------------------
+name: pacs-monitoring-poc
+
+services:
+  postgres:
+    image: timescale/timescaledb:2.17.2-pg16
+    container_name: poc-postgres
+    environment:
+      POSTGRES_DB: zabbix
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      TS_TUNE_MEMORY: 4GB
+      TS_TUNE_NUM_CPUS: "4"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zabbix -d zabbix"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:7.0-alpine-latest
+    container_name: poc-zabbix-server
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_SERVER_HOST: postgres
+      POSTGRES_DB: zabbix
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      ENABLE_TIMESCALEDB: "true"
+      ZBX_CACHESIZE: 256M
+      ZBX_HISTORYCACHESIZE: 256M
+      ZBX_VALUECACHESIZE: 512M
+      ZBX_STARTPREPROCESSORS: "8"
+      ZBX_STARTTRAPPERS: "10"
+      ZBX_STARTPOLLERS: "20"
+      ZBX_TIMEOUT: "10"
+    volumes:
+      # 拨测脚本挂载到 external scripts 目录
+      - ../scripts:/usr/lib/zabbix/externalscripts:ro
+      # C-STORE 拨测使用的合成测试影像（自行生成，禁止使用真实患者数据）
+      - ./probe-data:/etc/zabbix/probe:ro
+    ports:
+      - "10051:10051"
+    restart: unless-stopped
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:7.0-alpine-latest
+    container_name: poc-zabbix-web
+    depends_on:
+      - postgres
+      - zabbix-server
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      DB_SERVER_HOST: postgres
+      POSTGRES_DB: zabbix
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      PHP_TZ: Asia/Shanghai
+      ZBX_MAXEXECUTIONTIME: "600"
+      ZBX_MEMORYLIMIT: 512M
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  zabbix-proxy:
+    image: zabbix/zabbix-proxy-sqlite3:7.0-alpine-latest
+    container_name: poc-zabbix-proxy
+    depends_on:
+      - zabbix-server
+    environment:
+      ZBX_HOSTNAME: poc-proxy-edge
+      ZBX_SERVER_HOST: zabbix-server
+      ZBX_PROXYMODE: "0"                  # 主动模式，模拟医院侧 Proxy
+      ZBX_PROXYOFFLINEBUFFER: "72"
+      ZBX_PROXYLOCALBUFFER: "24"
+      ZBX_STARTPOLLERS: "10"
+      ZBX_STARTPREPROCESSORS: "4"
+      ZBX_TIMEOUT: "10"
+    volumes:
+      - ../scripts:/usr/lib/zabbix/externalscripts:ro
+      - ./probe-data:/etc/zabbix/probe:ro
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: poc-grafana
+    depends_on:
+      - zabbix-web
+    environment:
+      GF_INSTALL_PLUGINS: alexanderzobnin-zabbix-app
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: ""
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?set GRAFANA_PASSWORD in .env}
+      GF_USERS_DEFAULT_THEME: dark
+      # 若需嵌入自研门户，按需开启（POC 默认关闭，生产须配 CSP frame-ancestors）
+      GF_SECURITY_ALLOW_EMBEDDING: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ../../grafana:/etc/grafana/provisioning/dashboards-src:ro
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  # DICOM 拨测依赖（可选）：在 Proxy 容器内安装 pynetdicom 亦可，
+  # 此处提供独立探测容器示例，通过 zabbix_sender 上报，便于隔离依赖。
+  dicom-probe:
+    image: python:3.12-slim
+    container_name: poc-dicom-probe
+    depends_on:
+      - zabbix-proxy
+    command: >
+      sh -c "pip install --no-cache-dir pynetdicom pydicom &&
+             tail -f /dev/null"
+    volumes:
+      - ../scripts:/opt/scripts:ro
+      - ./probe-data:/etc/zabbix/probe:ro
+    restart: unless-stopped
+
+volumes:
+  pg-data:
+  grafana-data:

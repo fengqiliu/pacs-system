@@ -1,0 +1,543 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_ZABBIX",
+      "label": "Zabbix",
+      "description": "Zabbix 数据源（alexanderzobnin-zabbix-datasource）",
+      "type": "datasource",
+      "pluginId": "alexanderzobnin-zabbix-datasource",
+      "pluginName": "Zabbix"
+    }
+  ],
+  "__requires": [
+    { "type": "grafana", "id": "grafana", "name": "Grafana", "version": "11.0.0" },
+    { "type": "datasource", "id": "alexanderzobnin-zabbix-datasource", "name": "Zabbix", "version": "5.0.0" }
+  ],
+  "uid": "pacs-d1-overview",
+  "title": "D1 · 云PACS 全局运营总览",
+  "description": "NOC 值班主屏：SLI 卡片 + 医院健康度 + 实时告警 + 影像吞吐 + 链路时延 + 地理分布。设计规格见 docs/appendix/C-可视化大屏设计规格.md",
+  "tags": ["pacs", "noc", "overview"],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "timepicker": { "refresh_intervals": ["30s", "1m", "5m", "15m"] },
+  "templating": {
+    "list": [
+      {
+        "name": "tenant",
+        "label": "医院/租户",
+        "type": "query",
+        "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+        "query": "*.tenant.*",
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" },
+        "refresh": 1
+      },
+      {
+        "name": "region",
+        "label": "地域",
+        "type": "custom",
+        "query": "All,east-1,north-1,south-1",
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" }
+      }
+    ]
+  },
+  "annotations": {
+    "list": [
+      {
+        "name": "发版事件",
+        "enable": true,
+        "iconColor": "rgba(91, 143, 249, 0.9)",
+        "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+        "target": { "queryType": "3", "showProblems": "events", "trigger": { "filter": "/服务版本变更/" } }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "平台可用性 (SLO 99.9%)",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "SHARED/业务链路" },
+          "host": { "filter": "pacs-global" },
+          "item": { "filter": "PACS: 平台整体可用性" },
+          "functions": [{ "def": { "name": "avg" }, "params": ["5m"] }]
+        }
+      ],
+      "options": {
+        "graphMode": "area",
+        "colorMode": "background",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "min": 99,
+          "max": 100,
+          "noValue": "无数据",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#D64545", "value": null },
+              { "color": "#F0B429", "value": 99.5 },
+              { "color": "#3BA55D", "value": 99.9 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "影像接收成功率 (SLI-01)",
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "SHARED/业务链路" },
+          "host": { "filter": "pacs-global" },
+          "item": { "filter": "PACS: 影像接收成功率 (5m)" }
+        }
+      ],
+      "options": {
+        "graphMode": "area",
+        "colorMode": "background",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "noValue": "无数据",
+          "links": [
+            { "title": "下钻：影像接收链路 (D2)", "url": "/d/pacs-d2-ingest?var-tenant=${tenant}" }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#D64545", "value": null },
+              { "color": "#F0B429", "value": 99.5 },
+              { "color": "#3BA55D", "value": 99.9 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "影像调阅可用性 (SLI-04)",
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "SHARED/业务链路" },
+          "host": { "filter": "pacs-global" },
+          "item": { "filter": "PACS: 影像调阅可用性 (5m)" }
+        }
+      ],
+      "options": {
+        "graphMode": "area",
+        "colorMode": "background",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 3,
+          "noValue": "无数据",
+          "links": [
+            { "title": "下钻：影像调阅体验 (D3)", "url": "/d/pacs-d3-view?var-tenant=${tenant}" }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#D64545", "value": null },
+              { "color": "#F0B429", "value": 99.9 },
+              { "color": "#3BA55D", "value": 99.95 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "24h 归档完成率 (SLI-03)",
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "SHARED/业务链路" },
+          "host": { "filter": "pacs-global" },
+          "item": { "filter": "PACS: 24h 归档完成率" }
+        }
+      ],
+      "options": {
+        "graphMode": "area",
+        "colorMode": "background",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 3,
+          "noValue": "无数据",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#D64545", "value": null },
+              { "color": "#F0B429", "value": 99.9 },
+              { "color": "#3BA55D", "value": 99.95 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "在线医院数",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "SHARED/业务链路" },
+          "host": { "filter": "pacs-global" },
+          "item": { "filter": "PACS: 在线租户数" }
+        }
+      ],
+      "options": {
+        "graphMode": "none",
+        "colorMode": "value",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "无数据",
+          "links": [{ "title": "租户视图 (D5)", "url": "/d/pacs-d5-tenant" }],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#D64545", "value": null },
+              { "color": "#F0B429", "value": 97 },
+              { "color": "#3BA55D", "value": 100 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "当前告警（按级别）",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "5",
+          "countTriggersBy": "severity",
+          "group": { "filter": "/.*/" },
+          "host": { "filter": "/.*/" },
+          "options": { "minSeverity": 2, "acknowledged": 2, "hostsInMaintenance": false }
+        }
+      ],
+      "options": {
+        "graphMode": "none",
+        "colorMode": "background",
+        "orientation": "horizontal",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": true }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "links": [{ "title": "告警看板 (D7)", "url": "/zabbix.php?action=problem.view" }],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#3BA55D", "value": null },
+              { "color": "#F0B429", "value": 1 },
+              { "color": "#D64545", "value": 5 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "state-timeline",
+      "title": "医院健康度（每格一家医院，色=最高告警级别）",
+      "description": "点击某医院跳转 D5 租户视图。无数据显示为灰色，切勿理解为正常。",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "T/*/租户" },
+          "host": { "filter": "/tenant-.*/" },
+          "item": { "filter": "PACS: 租户健康度" }
+        }
+      ],
+      "options": { "showValue": "never", "mergeValues": true, "rowHeight": 0.9, "legend": { "showLegend": false } },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "无数据",
+          "links": [{ "title": "租户视图 (D5)", "url": "/d/pacs-d5-tenant?var-tenant=${__field.labels.host}" }],
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": { "text": "正常", "color": "#3BA55D", "index": 0 },
+                "1": { "text": "预警", "color": "#F0B429", "index": 1 },
+                "2": { "text": "严重", "color": "#E8792B", "index": 2 },
+                "3": { "text": "中断", "color": "#D64545", "index": 3 }
+              }
+            }
+          ],
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "#9AA0A6", "value": null }] }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "实时告警（P1~P3，按时间倒序）",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "5",
+          "group": { "filter": "/.*/" },
+          "host": { "filter": "/.*/" },
+          "options": {
+            "minSeverity": 3,
+            "sortProblems": "lastchange",
+            "limit": 15,
+            "acknowledged": 2,
+            "hostsInMaintenance": false,
+            "hostProxy": true
+          }
+        }
+      ],
+      "options": {
+        "showColumns": ["severity", "host", "name", "tenant", "age", "ack"],
+        "footer": { "show": false }
+      },
+      "fieldConfig": { "defaults": { "custom": { "align": "left" } }, "overrides": [] }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "影像吞吐（Instance/min，含上周同期对照）",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 12 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "SHARED/业务链路" },
+          "host": { "filter": "pacs-global" },
+          "item": { "filter": "PACS: Instance 接收速率" },
+          "functions": [{ "def": { "name": "aggregateBy" }, "params": ["1m", "sum"] }]
+        },
+        {
+          "refId": "B",
+          "queryType": "0",
+          "group": { "filter": "SHARED/业务链路" },
+          "host": { "filter": "pacs-global" },
+          "item": { "filter": "PACS: Instance 接收速率" },
+          "functions": [{ "def": { "name": "timeShift" }, "params": ["7d"] }]
+        }
+      ],
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": { "lineWidth": 2, "fillOpacity": 10, "spanNulls": false, "showPoints": "never" }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byRefId", "options": "B" },
+            "properties": [
+              { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [8, 6] } },
+              { "id": "color", "value": { "mode": "fixed", "fixedColor": "#9AA0A6" } },
+              { "id": "displayName", "value": "上周同期" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "type": "bargauge",
+      "title": "关键链路时延 P95",
+      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 12 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "SHARED/业务链路" },
+          "host": { "filter": "pacs-global" },
+          "item": { "filter": "/P95/" }
+        }
+      ],
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 2,
+          "noValue": "无数据",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#3BA55D", "value": null },
+              { "color": "#F0B429", "value": 3 },
+              { "color": "#D64545", "value": 10 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "24h SLA 趋势",
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 12 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "SHARED/业务链路" },
+          "host": { "filter": "pacs-global" },
+          "item": { "filter": "PACS: 平台整体可用性" }
+        }
+      ],
+      "options": { "legend": { "showLegend": false }, "tooltip": { "mode": "single" } },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 99,
+          "max": 100,
+          "custom": { "lineWidth": 2, "fillOpacity": 8, "spanNulls": false },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#D64545", "value": null },
+              { "color": "#3BA55D", "value": 99.9 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "geomap",
+      "title": "医院地理分布（点大小=检查量，色=健康度）",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 19 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "T/*/租户" },
+          "host": { "filter": "/tenant-.*/" },
+          "item": { "filter": "PACS: 租户健康度" }
+        }
+      ],
+      "options": {
+        "view": { "id": "coords", "lat": 34.5, "lon": 108.9, "zoom": 4 },
+        "basemap": { "type": "default" },
+        "layers": [
+          {
+            "type": "markers",
+            "config": { "showLegend": true, "style": { "size": { "field": "study_daily", "min": 4, "max": 20 } } },
+            "location": { "mode": "coords", "latitude": "lat", "longitude": "lon" }
+          }
+        ]
+      },
+      "fieldConfig": { "defaults": { "noValue": "无数据" }, "overrides": [] }
+    },
+    {
+      "id": 13,
+      "type": "barchart",
+      "title": "今日检查量 TOP10 医院",
+      "gridPos": { "h": 8, "w": 6, "x": 12, "y": 19 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": { "filter": "T/*/租户" },
+          "host": { "filter": "/tenant-.*/" },
+          "item": { "filter": "PACS: 租户当日检查量" },
+          "functions": [{ "def": { "name": "top" }, "params": ["10", "current"] }]
+        }
+      ],
+      "options": { "orientation": "horizontal", "legend": { "showLegend": false } },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] }
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "告警数 TOP5 医院（近 24h）",
+      "gridPos": { "h": 8, "w": 6, "x": 18, "y": 19 },
+      "datasource": { "type": "alexanderzobnin-zabbix-datasource", "uid": "${DS_ZABBIX}" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "5",
+          "countTriggersBy": "host",
+          "group": { "filter": "T/*/*" },
+          "host": { "filter": "/.*/" },
+          "options": { "minSeverity": 2, "limit": 5, "sortProblems": "severity" }
+        }
+      ],
+      "options": { "footer": { "show": false } },
+      "fieldConfig": { "defaults": { "custom": { "align": "left" } }, "overrides": [] }
+    }
+  ]
+}

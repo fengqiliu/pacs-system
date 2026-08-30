@@ -1,0 +1,582 @@
+# ---------------------------------------------------------------------------
+# 模板：T-APP-PACS-Service —— 云 PACS 微服务业务指标
+# 采集契约：GET {$PACS.METRICS.URL}  返回方案 6.4.1 定义的 biz-metrics JSON
+# 关键设计：一次 HTTP 采集 → 依赖项派生全部业务指标；主项做数据新鲜度校验，
+#           防止服务假死时指标"冻结在正常值"造成的监控盲区。
+# 版本基线：Zabbix 7.0
+# ---------------------------------------------------------------------------
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 'da9f08e7e65d48f6a887ef0c700a37c8'
+      name: 'Templates/PACS'
+  templates:
+    - uuid: '5bf4c52e57e5481abe646de4ce51bcee'
+      template: 'T-APP-PACS-Service'
+      name: 'PACS Application Service by HTTP'
+      description: '云 PACS 微服务通用业务指标模板（接收/归档/调阅/集成/设备）'
+      groups:
+        - name: 'Templates/PACS'
+      macros:
+        - macro: '{$PACS.METRICS.URL}'
+          value: 'http://{HOST.CONN}:8080/monitor/biz-metrics'
+        - macro: '{$PACS.METRICS.TOKEN}'
+          value: ''
+          type: SECRET_TEXT
+          description: '内网访问令牌，生产环境应使用 Vault 宏'
+        - macro: '{$PACS.METRICS.INTERVAL}'
+          value: '1m'
+        - macro: '{$PACS.METRICS.STALE.SEC}'
+          value: '180'
+          description: '快照最大允许滞后秒数，超过判定为数据陈旧'
+        - macro: '{$PACS.INGEST.RATE.MIN}'
+          value: '1'
+        - macro: '{$PACS.WORKHOURS.START}'
+          value: '080000'
+        - macro: '{$PACS.WORKHOURS.END}'
+          value: '180000'
+        - macro: '{$PACS.TTFI.WARN}'
+          value: '3'
+        - macro: '{$PACS.ARCHIVE.DELAY.WARN}'
+          value: '300'
+        - macro: '{$PACS.ARCHIVE.DELAY.HIGH}'
+          value: '900'
+        - macro: '{$MODALITY.IDLE.WARN}'
+          value: '7200'
+        - macro: '{$MODALITY.AET.NOT_MATCHES}'
+          value: '^ZBX_'
+          description: '排除拨测用测试 AE'
+      items:
+        - uuid: '29e4e46083a8406da04f02936baafdff'
+          name: 'PACS: 业务指标快照'
+          type: HTTP_AGENT
+          key: 'pacs.biz.raw'
+          url: '{$PACS.METRICS.URL}'
+          headers:
+            - name: Authorization
+              value: 'Bearer {$PACS.METRICS.TOKEN}'
+          status_codes: '200'
+          timeout: 10s
+          delay: '{$PACS.METRICS.INTERVAL}'
+          history: 3d
+          trends: '0'
+          value_type: TEXT
+          description: |
+            主项：一次请求获取全部业务指标。
+            预处理会校验 ts 新鲜度，数据陈旧时抛错使监控项 Unsupported 并触发告警。
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var d = JSON.parse(value);
+                  var age = Math.floor(Date.now() / 1000) - d.ts;
+                  if (age > Number('{$PACS.METRICS.STALE.SEC}')) {
+                      throw 'biz-metrics stale: ' + age + 's';
+                  }
+                  return value;
+          tags:
+            - tag: component
+              value: pacs-app
+            - tag: layer
+              value: business
+
+        # ------------------------- 接收链路 -------------------------
+        - uuid: 'cb768bf23c1f444dacea6b6d8ea419b3'
+          name: 'PACS: Instance 接收成功数 (1m)'
+          type: DEPENDENT
+          key: 'pacs.ingest.instance.success'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.ingest.instance_success_1m']
+          tags:
+            - tag: component
+              value: ingest
+        - uuid: 'b4f5ce4e484f4748b02f6798f3ea991f'
+          name: 'PACS: Instance 接收失败数 (1m)'
+          type: DEPENDENT
+          key: 'pacs.ingest.instance.failed'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.ingest.instance_failed_1m']
+          tags:
+            - tag: component
+              value: ingest
+        - uuid: 'd059246be8f34b3f984d341ced002d61'
+          name: 'PACS: Instance 接收速率'
+          type: DEPENDENT
+          key: 'pacs.ingest.instance.rate'
+          value_type: FLOAT
+          units: '!ops'
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.ingest.instance_success_1m']
+            - type: MULTIPLIER
+              parameters: ['0.0166667']   # 每分钟 → 每秒
+          tags:
+            - tag: component
+              value: ingest
+        - uuid: '84da921debf44878a130e8ff701b5091'
+          name: 'PACS: 影像接收成功率 (5m)'
+          type: CALCULATED
+          key: 'pacs.ingest.success_rate'
+          value_type: FLOAT
+          units: '%'
+          history: 90d
+          trends: 750d
+          delay: '1m'
+          params: |
+            100*sum(//pacs.ingest.instance.success,5m)/(sum(//pacs.ingest.instance.success,5m)+sum(//pacs.ingest.instance.failed,5m)+0.0001)
+          description: 'SLI-01。分母加极小值规避零除。'
+          tags:
+            - tag: component
+              value: ingest
+            - tag: sli
+              value: SLI-01
+        - uuid: 'bca8d05e47d141ccb2dd9c8a444e0ddf'
+          name: 'PACS: 接收队列深度'
+          type: DEPENDENT
+          key: 'pacs.ingest.queue.depth'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.ingest.queue_depth']
+          tags:
+            - tag: component
+              value: ingest
+        - uuid: 'ed3a16648a64401eade47a9da74b6c6d'
+          name: 'PACS: 接收队列最老任务年龄'
+          type: DEPENDENT
+          key: 'pacs.ingest.queue.oldest_age'
+          value_type: UNSIGNED
+          units: s
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.ingest.queue_oldest_age_sec']
+          tags:
+            - tag: component
+              value: ingest
+        - uuid: '6905211ccb9745c099a06f13bcf751e1'
+          name: 'PACS: 边缘上传积压字节'
+          type: DEPENDENT
+          key: 'pacs.edge.upload.backlog_bytes'
+          value_type: UNSIGNED
+          units: B
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.ingest.upload_backlog_bytes']
+          tags:
+            - tag: component
+              value: ingest
+
+        # ------------------------- 归档 -------------------------
+        - uuid: 'de3d27aa02a94a65b1f98f0e055ca073'
+          name: 'PACS: 归档延迟 P95'
+          type: DEPENDENT
+          key: 'pacs.archive.delay.p95'
+          value_type: FLOAT
+          units: s
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.archive.delay_p95_sec']
+          tags:
+            - tag: component
+              value: archive
+            - tag: sli
+              value: SLI-02
+        - uuid: '985780c7fde948ddbcfd218e17551163'
+          name: 'PACS: 待归档最老任务年龄'
+          type: DEPENDENT
+          key: 'pacs.archive.pending.oldest_age'
+          value_type: UNSIGNED
+          units: s
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.archive.pending_oldest_age_sec']
+          tags:
+            - tag: component
+              value: archive
+        - uuid: 'b45a1e2062e24e72b40235a5b92c960b'
+          name: 'PACS: 去标识化失败数 (1m)'
+          type: DEPENDENT
+          key: 'pacs.archive.deid_failed'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 750d
+          description: '合规关键指标：去标识失败意味着可能有未脱敏数据流转，任何非零值都需立即处理。'
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.archive.deid_failed_1m']
+          tags:
+            - tag: component
+              value: archive
+            - tag: impact
+              value: compliance
+
+        # ------------------------- 调阅 -------------------------
+        - uuid: '77cd1f8794c84de8b22301a15218869c'
+          name: 'PACS: 首图时间 P95'
+          type: DEPENDENT
+          key: 'pacs.view.ttfi.p95'
+          value_type: FLOAT
+          units: s
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.view.ttfi_p95_ms']
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: view
+            - tag: sli
+              value: SLI-05
+        - uuid: 'a85ec277b253433c974696b5ddfed02c'
+          name: 'PACS: WADO 请求数 (1m)'
+          type: DEPENDENT
+          key: 'pacs.view.wado.req'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.view.wado_req_1m']
+          tags:
+            - tag: component
+              value: view
+        - uuid: 'c43e66ab0484431cb640adee4e79bb5c'
+          name: 'PACS: WADO 错误数 (1m)'
+          type: DEPENDENT
+          key: 'pacs.view.wado.err'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.view.wado_err_1m']
+          tags:
+            - tag: component
+              value: view
+        - uuid: '3192437eb1b04afe9a19e20cbc4c43e1'
+          name: 'PACS: 影像调阅可用性 (5m)'
+          type: CALCULATED
+          key: 'pacs.view.availability'
+          value_type: FLOAT
+          units: '%'
+          delay: '1m'
+          history: 90d
+          trends: 750d
+          params: |
+            100*(1-sum(//pacs.view.wado.err,5m)/(sum(//pacs.view.wado.req,5m)+0.0001))
+          tags:
+            - tag: component
+              value: view
+            - tag: sli
+              value: SLI-04
+        - uuid: '7aaf194832f941ac98f5f1ff1ba37800'
+          name: 'PACS: 影像缓存命中率'
+          type: DEPENDENT
+          key: 'pacs.view.cache_hit'
+          value_type: FLOAT
+          units: '%'
+          history: 30d
+          trends: 400d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.view.cache_hit_pct']
+            - type: IN_RANGE
+              parameters: ['0', '100']
+              error_handler: DISCARD_VALUE
+          tags:
+            - tag: component
+              value: view
+
+        # ------------------------- 集成 -------------------------
+        - uuid: '2d6d9f7d414e4b2c864bb79bde765a16'
+          name: 'PACS: HL7 接收消息数 (1m)'
+          type: DEPENDENT
+          key: 'pacs.integration.hl7.in'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.integration.hl7_in_1m']
+          tags:
+            - tag: component
+              value: integration
+        - uuid: '840a9a469b5e477484a777e5d50e6c51'
+          name: 'PACS: HL7 ACK 失败数 (1m)'
+          type: DEPENDENT
+          key: 'pacs.integration.hl7.ack_fail'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 750d
+          master_item: { key: 'pacs.biz.raw' }
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.integration.hl7_ack_fail_1m']
+          tags:
+            - tag: component
+              value: integration
+            - tag: sli
+              value: SLI-09
+      discovery_rules:
+        - uuid: '649e42040e414fdf81e9775078107765'
+          name: '影像设备 (Modality) 发现'
+          type: DEPENDENT
+          key: 'pacs.modality.discovery'
+          delay: '0'
+          master_item: { key: 'pacs.biz.raw' }
+          description: '从业务快照的 modality 数组发现设备。AE Title 为设备标识，不含患者信息。'
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.modality']
+          lld_macro_paths:
+            - lld_macro: '{#AET}'
+              path: '$.aet'
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#AET}'
+                value: '{$MODALITY.AET.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          item_prototypes:
+            - uuid: 'd3ac47d3883b48bbab11cde11e1bc0d6'
+              name: '设备 {#AET}: 距最近一次推送时长'
+              type: DEPENDENT
+              key: 'pacs.modality.last_recv_age[{#AET}]'
+              value_type: UNSIGNED
+              units: s
+              history: 90d
+              trends: 750d
+              master_item: { key: 'pacs.biz.raw' }
+              preprocessing:
+                - type: JSONPATH
+                  parameters: ['$.modality[?(@.aet==''{#AET}'')].last_recv_age_sec.first()']
+              tags:
+                - tag: component
+                  value: modality
+                - tag: aet
+                  value: '{#AET}'
+            - uuid: 'b86a823cb4b74dfc8bf51452a85fef5c'
+              name: '设备 {#AET}: 推送 Instance 数 (1m)'
+              type: DEPENDENT
+              key: 'pacs.modality.instance[{#AET}]'
+              value_type: UNSIGNED
+              history: 90d
+              trends: 750d
+              master_item: { key: 'pacs.biz.raw' }
+              preprocessing:
+                - type: JSONPATH
+                  parameters: ['$.modality[?(@.aet==''{#AET}'')].instance_1m.first()']
+              tags:
+                - tag: component
+                  value: modality
+                - tag: aet
+                  value: '{#AET}'
+            - uuid: '7552dca3002d4e1ea785da64a19930ce'
+              name: '设备 {#AET}: 推送失败数 (1m)'
+              type: DEPENDENT
+              key: 'pacs.modality.failed[{#AET}]'
+              value_type: UNSIGNED
+              history: 90d
+              trends: 750d
+              master_item: { key: 'pacs.biz.raw' }
+              preprocessing:
+                - type: JSONPATH
+                  parameters: ['$.modality[?(@.aet==''{#AET}'')].failed_1m.first()']
+              tags:
+                - tag: component
+                  value: modality
+                - tag: aet
+                  value: '{#AET}'
+          trigger_prototypes:
+            - uuid: '268305e04e934ad7bedbec33ea1016f1'
+              expression: |
+                last(/T-APP-PACS-Service/pacs.modality.last_recv_age[{#AET}])>{$MODALITY.IDLE.WARN}
+                and dayofweek()<6
+                and time()>{$PACS.WORKHOURS.START} and time()<{$PACS.WORKHOURS.END}
+              name: '设备 {#AET} 工作时段长时间无影像推送'
+              priority: AVERAGE
+              description: '设备可能关机、网络中断或 AE 配置变更。核对设备排班后再处理，避免误报。'
+              tags:
+                - tag: service
+                  value: '影像接收'
+                - tag: impact
+                  value: single-tenant
+                - tag: owner
+                  value: delivery-team
+                - tag: runbook
+                  value: RB-MODALITY-001
+            - uuid: 'a2e6bee9e7344fd28a183cfc5655ff92'
+              expression: 'sum(/T-APP-PACS-Service/pacs.modality.failed[{#AET}],10m)>5'
+              name: '设备 {#AET} 推送失败增多'
+              priority: AVERAGE
+              tags:
+                - tag: service
+                  value: '影像接收'
+                - tag: owner
+                  value: delivery-team
+      triggers:
+        - uuid: '82df725e4b49458fac61d3fcb5721500'
+          expression: 'nodata(/T-APP-PACS-Service/pacs.biz.raw,5m)=1'
+          name: '业务埋点数据中断或陈旧'
+          priority: HIGH
+          description: |
+            业务指标快照采集失败或时间戳陈旧 —— 这是监控盲区，优先级高于普通资源告警。
+            处置：① 检查服务进程与 /monitor/biz-metrics 可达性；② 检查服务是否假死（线程池/GC）。
+          tags:
+            - tag: service
+              value: '监控覆盖'
+            - tag: impact
+              value: blind-spot
+            - tag: owner
+              value: sre-team
+            - tag: runbook
+              value: RB-APP-001
+        - uuid: '38132d81ac874104b8d4aebcdfe4474d'
+          expression: 'avg(/T-APP-PACS-Service/pacs.ingest.success_rate,5m)<99.5'
+          recovery_mode: RECOVERY_EXPRESSION
+          recovery_expression: 'avg(/T-APP-PACS-Service/pacs.ingest.success_rate,10m)>99.8'
+          name: '影像接收成功率跌破 SLO'
+          priority: HIGH
+          tags:
+            - tag: service
+              value: '影像接收'
+            - tag: sli
+              value: SLI-01
+            - tag: owner
+              value: sre-team
+            - tag: runbook
+              value: RB-INGEST-001
+        - uuid: '3945d5021cad4503abe0aa4c4874c764'
+          expression: |
+            avg(/T-APP-PACS-Service/pacs.ingest.instance.rate,10m)<{$PACS.INGEST.RATE.MIN}
+            and dayofweek()<6
+            and time()>{$PACS.WORKHOURS.START} and time()<{$PACS.WORKHOURS.END}
+          name: '工作时段影像接收停滞'
+          priority: HIGH
+          description: '工作时段接收速率接近零，通常意味着上游链路中断或网关异常（静默故障探针）。'
+          tags:
+            - tag: service
+              value: '影像接收'
+            - tag: owner
+              value: sre-team
+            - tag: runbook
+              value: RB-INGEST-002
+        - uuid: 'dc6f55261222472185a1469bfb2874a6'
+          expression: 'last(/T-APP-PACS-Service/pacs.ingest.queue.oldest_age)>600'
+          name: '接收队列最老任务超时'
+          priority: HIGH
+          tags:
+            - tag: service
+              value: '影像接收'
+            - tag: owner
+              value: sre-team
+        - uuid: 'a6981e41cdc54090a84f8af719bd01d3'
+          expression: 'sum(/T-APP-PACS-Service/pacs.archive.deid_failed,5m)>0'
+          name: '影像去标识化失败（合规风险）'
+          priority: DISASTER
+          manual_close: 'YES'
+          description: '存在未成功脱敏的影像，可能造成 PHI 外泄，须立即阻断上云并人工核查。'
+          tags:
+            - tag: service
+              value: '归档'
+            - tag: impact
+              value: compliance
+            - tag: owner
+              value: sre-team,security-team
+            - tag: runbook
+              value: RB-COMP-001
+        - uuid: '279333e135a043d99f9801cccf217b5d'
+          expression: 'avg(/T-APP-PACS-Service/pacs.archive.delay.p95,10m)>{$PACS.ARCHIVE.DELAY.HIGH}'
+          name: '归档延迟严重超标'
+          priority: HIGH
+          tags:
+            - tag: service
+              value: '归档'
+            - tag: sli
+              value: SLI-02
+            - tag: owner
+              value: sre-team
+        - uuid: '0684e3807a584516840ab720cd4af271'
+          expression: 'avg(/T-APP-PACS-Service/pacs.archive.delay.p95,10m)>{$PACS.ARCHIVE.DELAY.WARN}'
+          name: '归档延迟劣化'
+          priority: AVERAGE
+          dependencies:
+            - name: '归档延迟严重超标'
+              expression: 'avg(/T-APP-PACS-Service/pacs.archive.delay.p95,10m)>{$PACS.ARCHIVE.DELAY.HIGH}'
+          tags:
+            - tag: service
+              value: '归档'
+            - tag: owner
+              value: sre-team
+        - uuid: '2096a83af6e74c638dd734fa3e22fa94'
+          expression: 'avg(/T-APP-PACS-Service/pacs.view.availability,3m)<99.9'
+          recovery_mode: RECOVERY_EXPRESSION
+          recovery_expression: 'avg(/T-APP-PACS-Service/pacs.view.availability,10m)>99.95'
+          name: '影像调阅可用性跌破 SLO'
+          priority: DISASTER
+          tags:
+            - tag: service
+              value: '影像调阅'
+            - tag: sli
+              value: SLI-04
+            - tag: impact
+              value: all-tenant
+            - tag: owner
+              value: sre-team
+            - tag: runbook
+              value: RB-VIEW-001
+        - uuid: '0bc3764120794786996a9bc71bf565ef'
+          expression: 'avg(/T-APP-PACS-Service/pacs.view.ttfi.p95,10m)>{$PACS.TTFI.WARN}'
+          recovery_mode: RECOVERY_EXPRESSION
+          recovery_expression: 'avg(/T-APP-PACS-Service/pacs.view.ttfi.p95,10m)<{$PACS.TTFI.WARN}*0.8'
+          name: '影像首图打开时间劣化'
+          priority: AVERAGE
+          dependencies:
+            - name: '影像调阅可用性跌破 SLO'
+              expression: 'avg(/T-APP-PACS-Service/pacs.view.availability,3m)<99.9'
+              recovery_expression: 'avg(/T-APP-PACS-Service/pacs.view.availability,10m)>99.95'
+          tags:
+            - tag: service
+              value: '影像调阅'
+            - tag: sli
+              value: SLI-05
+            - tag: owner
+              value: pacs-app-team
+            - tag: runbook
+              value: RB-VIEW-002
