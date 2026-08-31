@@ -1,0 +1,225 @@
+# ---------------------------------------------------------------------------
+# 模板：T-RUM-Gateway —— RUM 采集网关自监控（二期，见附录 F.5 / F.10 面板 13）
+# 适用：部署 examples/rum/rum_gateway.py 的网关主机（如 rum-gw-01/02）
+# 依赖：网关暴露的 GET /metrics（examples/rum/rum_gateway.py 的 Handler.do_GET）
+# 版本基线：Zabbix 7.0
+#
+# 计数器语义说明：参考实现 rum_gateway.py 的 STATS 是进程内存中的
+# 累计计数器（自进程启动起单调递增，重启即清零）。本模板对每个计数器
+# 使用 Zabbix 内置的 "Change per second" 预处理换算为速率，该预处理
+# 会正确处理计数器归零（重启）场景，不会因归零产生负值速率。
+# 生产环境建议替换为标准 Prometheus /metrics 端点（参见主文档 6.1
+# 的 Prometheus 采集方式），届时可直接复用同一套预处理与触发器设计。
+# ---------------------------------------------------------------------------
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: '304f1e7430014cddb54836a51c1b2235'
+      name: 'Templates/PACS'
+  templates:
+    - uuid: 'e43236a9fd1e4536a8bb1b5fc334f0b7'
+      template: 'T-RUM-Gateway'
+      name: 'PACS RUM Collection Gateway (Phase 2)'
+      description: 'RUM 采集网关自监控：接收量、拒绝率、写回 Zabbix 是否健康。'
+      groups:
+        - name: 'Templates/PACS'
+      macros:
+        - macro: '{$RUM.GATEWAY.PORT}'
+          value: '8081'
+        - macro: '{$RUM.GATEWAY.REJECT.WARN}'
+          value: '20'
+          description: '拒绝率告警阈值（%），拒绝含体积超限/鉴权失败/解析失败三类'
+      items:
+        - uuid: '429f8106ee2c4cf391993b1b46717f3c'
+          name: 'RUM 网关: 自监控快照'
+          type: HTTP_AGENT
+          key: 'pacs.rum.gateway.stats.raw'
+          url: 'http://{HOST.CONN}:{$RUM.GATEWAY.PORT}/metrics'
+          status_codes: '200'
+          timeout: 5s
+          delay: '1m'
+          history: 3d
+          trends: '0'
+          value_type: TEXT
+          description: '主项：一次请求获取 STATS 字典全量快照'
+          tags:
+            - tag: component
+              value: rum-gateway
+        - uuid: 'a4e9c2527f6142c2b906803dbf097b87'
+          name: 'RUM 网关: 已接受事件数（累计）'
+          type: DEPENDENT
+          key: 'pacs.rum.gateway.events_accepted.raw'
+          value_type: UNSIGNED
+          history: 7d
+          trends: '0'
+          master_item:
+            key: 'pacs.rum.gateway.stats.raw'
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.events_accepted']
+          tags:
+            - tag: component
+              value: rum-gateway
+        - uuid: '7145f0c8c1a64c508b8ceba37ac4a5c4'
+          name: 'RUM 网关: 事件接受速率'
+          type: DEPENDENT
+          key: 'pacs.rum.gateway.events.rate'
+          value_type: FLOAT
+          units: '!ops'
+          history: 90d
+          trends: 400d
+          master_item:
+            key: 'pacs.rum.gateway.stats.raw'
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.events_accepted']
+            - type: CHANGE_PER_SECOND
+          tags:
+            - tag: component
+              value: rum-gateway
+        - uuid: '7712f790d3724c1fa089649a789b688d'
+          name: 'RUM 网关: 批次接受速率'
+          type: DEPENDENT
+          key: 'pacs.rum.gateway.batches.rate'
+          value_type: FLOAT
+          units: '!ops'
+          history: 90d
+          trends: 400d
+          description: 'HTTP 请求速率的代理指标，用于容量规划'
+          master_item:
+            key: 'pacs.rum.gateway.stats.raw'
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.batches']
+            - type: CHANGE_PER_SECOND
+          tags:
+            - tag: component
+              value: rum-gateway
+        - uuid: '660ee2ff1f8a45ec8ec5b228377284ac'
+          name: 'RUM 网关: 因体积超限拒绝速率'
+          type: DEPENDENT
+          key: 'pacs.rum.gateway.rejected_size.rate'
+          value_type: FLOAT
+          units: '!ops'
+          history: 90d
+          trends: 400d
+          master_item:
+            key: 'pacs.rum.gateway.stats.raw'
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.rejected_size']
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+          tags:
+            - tag: component
+              value: rum-gateway
+        - uuid: 'ec861158f2e0476c8bd505673b1955e4'
+          name: 'RUM 网关: 因鉴权失败拒绝速率'
+          type: DEPENDENT
+          key: 'pacs.rum.gateway.rejected_auth.rate'
+          value_type: FLOAT
+          units: '!ops'
+          history: 90d
+          trends: 400d
+          master_item:
+            key: 'pacs.rum.gateway.stats.raw'
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.rejected_auth']
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+          tags:
+            - tag: component
+              value: rum-gateway
+        - uuid: '2423031735e64ddbb6618a6fe95c0595'
+          name: 'RUM 网关: 因解析失败拒绝速率'
+          type: DEPENDENT
+          key: 'pacs.rum.gateway.rejected_parse.rate'
+          value_type: FLOAT
+          units: '!ops'
+          history: 90d
+          trends: 400d
+          master_item:
+            key: 'pacs.rum.gateway.stats.raw'
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.rejected_parse']
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+          tags:
+            - tag: component
+              value: rum-gateway
+        - uuid: '7ef155398c2a47d2945f1396c1176d59'
+          name: 'RUM 网关: 写回 Zabbix 的聚合行速率'
+          type: DEPENDENT
+          key: 'pacs.rum.gateway.lines_sent.rate'
+          value_type: FLOAT
+          units: '!ops'
+          history: 90d
+          trends: 400d
+          description: '若事件仍在进但该值长期为 0，说明 flush 线程或 zabbix_sender 路径已挂'
+          master_item:
+            key: 'pacs.rum.gateway.stats.raw'
+          preprocessing:
+            - type: JSONPATH
+              parameters: ['$.lines_sent']
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+          tags:
+            - tag: component
+              value: rum-gateway
+        - uuid: '3c6c84cfeb234f5cb68290f42fd050ea'
+          name: 'RUM 网关: 总拒绝率'
+          type: CALCULATED
+          key: 'pacs.rum.gateway.reject_rate'
+          value_type: FLOAT
+          units: '%'
+          history: 90d
+          trends: 400d
+          delay: '1m'
+          params: |
+            100*(last(//pacs.rum.gateway.rejected_size.rate)+last(//pacs.rum.gateway.rejected_auth.rate)+last(//pacs.rum.gateway.rejected_parse.rate))/(last(//pacs.rum.gateway.rejected_size.rate)+last(//pacs.rum.gateway.rejected_auth.rate)+last(//pacs.rum.gateway.rejected_parse.rate)+last(//pacs.rum.gateway.events.rate)+0.0001)
+          tags:
+            - tag: component
+              value: rum-gateway
+      triggers:
+        - uuid: 'fa65a7618dcf466389eebf212c3a51e2'
+          expression: 'nodata(/T-RUM-Gateway/pacs.rum.gateway.stats.raw,5m)=1'
+          name: 'RUM 采集链路中断（网关自监控端点不可达）'
+          priority: HIGH
+          description: '整条 RUM 链路失明：D11 大屏与全部 SLI-11/12 触发器同时失去数据来源'
+          tags:
+            - tag: service
+              value: '监控覆盖'
+            - tag: impact
+              value: blind-spot
+            - tag: owner
+              value: sre-team
+        - uuid: '28d10ee357e649258d9b793ccc6d89b7'
+          expression: 'avg(/T-RUM-Gateway/pacs.rum.gateway.reject_rate,10m)>{$RUM.GATEWAY.REJECT.WARN}'
+          name: 'RUM 网关拒绝率过高'
+          priority: AVERAGE
+          description: '优先检查鉴权失败（Token 过期/时钟漂移）与体积超限（客户端异常放大上报）两类原因'
+          tags:
+            - tag: service
+              value: '监控覆盖'
+            - tag: owner
+              value: sre-team
+        - uuid: 'a1921505994341e2ae2c11dcb42b2170'
+          expression: |
+            min(/T-RUM-Gateway/pacs.rum.gateway.events.rate,15m)>0
+            and max(/T-RUM-Gateway/pacs.rum.gateway.lines_sent.rate,15m)=0
+          name: 'RUM 网关写回 Zabbix 疑似阻塞'
+          priority: HIGH
+          description: '事件仍在被接受，但没有任何聚合结果写出 —— flush 线程或 zabbix_sender 路径故障'
+          tags:
+            - tag: service
+              value: '监控覆盖'
+            - tag: impact
+              value: blind-spot
+            - tag: owner
+              value: sre-team

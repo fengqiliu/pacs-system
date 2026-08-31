@@ -236,8 +236,8 @@ GROUP BY ts_min, tenant, metric, study_size_bucket, browser;
 
 | Key | 类型 | 说明 |
 | --- | --- | --- |
-| `pacs.rum.ttfi.p50/p95/p99` | Trapper | 真实首图时间分位 |
-| `pacs.rum.ttfi.p95[{#BUCKET}]` | Trapper | 按 Study 规模分桶的 TTFI（LLD） |
+| `pacs.rum.ttfi.p50/p95/p99` | Trapper | 真实首图时间分位（**全局，跨全部分桶合并计算**——SLI-11 与 TRG-R01/R05 引用的正是这组不带后缀的 Key） |
+| `pacs.rum.ttfi.p95[{#BUCKET}]` | Trapper | 按 Study 规模分桶的 TTFI（LLD，`{#BUCKET}` 取值含 `<100`/`100-500`/`500-2000`/`>2000`/`unknown`），仅用于下钻，不参与 SLI 计算 |
 | `pacs.rum.study_load.p95` | Trapper | 整套加载 |
 | `pacs.rum.inp.p95` / `pacs.rum.jank_rate` | Trapper | 交互延迟与掉帧率 |
 | `pacs.rum.error.rate` / `pacs.rum.js_error.count` | Trapper | 前端错误 |
@@ -426,20 +426,29 @@ flowchart LR
 | 打分输出 | `pacs.ai.anomaly.score[<metric>]`（0~100）、`pacs.ai.expect.upper[<metric>]`、`pacs.ai.expect.lower[<metric>]`、`pacs.ai.model.status[<metric>]`（0=正常/1=预热/2=模型失效） |
 | 服务自监控 | 打分延迟、失败数、模型年龄（超过 48 小时未更新 → 告警）、预热中指标数 |
 
-**告警规则示例**（写回后由普通触发器裁决）：
+**告警规则示例**（写回后由普通触发器裁决，可运行的完整模板见 [`examples/zabbix/templates/template_ai_anomaly_detection.yaml`](../../examples/zabbix/templates/template_ai_anomaly_detection.yaml)）：
 
 ```
-# 异常分数持续超阈值，且该指标本身仍有数据
-TRG-AI01  min(/H/pacs.ai.anomaly.score[pacs.ingest.study.rate],15m)>80
-          and last(/H/pacs.ai.model.status[pacs.ingest.study.rate])=0
+# 异常分数持续超阈值，且该指标本身仍有数据、AI 判定未被全局关闭
+TRG-AI01  min(/H/pacs.ai.anomaly.score[pacs.ingest.study.rate,seasonal],15m)>{$AI.SCORE.WARN}
+          and last(/H/pacs.ai.model.status[pacs.ingest.study.rate,seasonal])=0
+          and {$AI.ENABLED}=1
           → Average，标签 owner:sre-team, ai:true
 
 # 模型失效或长期未更新（AI 自身的监控盲区防护）
-TRG-AI90  last(/H/pacs.ai.model.status[*])=2 or nodata(/H/pacs.ai.anomaly.score[*],30m)=1
-          → Warning，标签 service:监控自身, impact:blind-spot
+# Zabbix 触发器表达式不支持对 pacs.ai.model.status[*] 做参数通配，
+# 需按已接入的具体指标逐条 OR 拼接（新增指标时同步追加一行）：
+TRG-AI90  last(/H/pacs.ai.model.status[pacs.ingest.study.rate,seasonal])=2
+          or last(/H/pacs.ai.model.status[pacs.view.ttfi.p95,seasonal])=2
+          or nodata(/H/pacs.ai.anomaly.score[pacs.ingest.study.rate,seasonal],{$AI.MODEL.STALE.MIN}m)=1
+          → Warning，标签 service:监控自身, impact:blind-spot（与 {$AI.ENABLED} 无关：即便 AI 判定被全局关闭，模型陈旧仍应可见）
 ```
 
 > 注意 `TRG-AI01` 里的 `model.status=0` 条件：**预热中或模型失效时绝不能产生异常告警** —— 否则模型一坏就是一场告警风暴。
+>
+> **`{$AI.ENABLED}` 必须是 Zabbix 全局宏**（Administration → General → Macros），而非模板或主机级宏。
+> Zabbix 宏解析优先级为"主机宏 > 模板宏 > 全局宏"，若在模板或主机层也定义了同名宏，
+> 值班在事故中修改全局宏将被该处的默认值覆盖，"一键回退"名存实亡。
 
 ## F.16 可解释性要求（医疗运维场景的硬要求）
 
@@ -546,8 +555,11 @@ TRG-AI90  last(/H/pacs.ai.model.status[*])=2 or nodata(/H/pacs.ai.anomaly.score[
 | --- | --- | --- |
 | 二期设计（本文） | Markdown | `docs/appendix/F-二期RUM与AI异常检测设计.md` |
 | RUM 前端 SDK 参考实现 | JavaScript | [`examples/rum/pacs-rum-sdk.js`](../../examples/rum/pacs-rum-sdk.js) |
-| RUM 采集网关参考实现（含 30 项脱敏与聚合自测） | Python | [`examples/rum/rum_gateway.py`](../../examples/rum/rum_gateway.py) |
+| RUM 采集网关参考实现（含 41 项脱敏/聚合/SLI-12 自测） | Python | [`examples/rum/rum_gateway.py`](../../examples/rum/rum_gateway.py) |
 | ClickHouse 表结构 | SQL | [`examples/rum/clickhouse_schema.sql`](../../examples/rum/clickhouse_schema.sql) |
 | 异常检测服务参考实现（含 29 项合成数据自测） | Python | [`examples/ai/anomaly_detector.py`](../../examples/ai/anomaly_detector.py) |
-| RUM/AI Zabbix 模板 | YAML | 二期实施时按一期模板规范产出 |
-| D11 / D12 大屏 | Grafana JSON | 二期实施时产出（面板设计见 F.10 与 F.16） |
+| RUM Zabbix 模板（租户虚拟主机） | YAML | [`examples/zabbix/templates/template_rum_experience.yaml`](../../examples/zabbix/templates/template_rum_experience.yaml) |
+| RUM 网关自监控模板 | YAML | [`examples/zabbix/templates/template_rum_gateway.yaml`](../../examples/zabbix/templates/template_rum_gateway.yaml) |
+| AI 异常检测写回模板（含 Kill Switch 说明） | YAML | [`examples/zabbix/templates/template_ai_anomaly_detection.yaml`](../../examples/zabbix/templates/template_ai_anomaly_detection.yaml) |
+| D11 真实用户体验大屏（14 面板，Zabbix + ClickHouse 双数据源） | Grafana JSON | [`examples/grafana/D11-rum-experience.json`](../../examples/grafana/D11-rum-experience.json) |
+| D12 异常检测大屏 | Grafana JSON | 二期实施时产出（面板设计见 F.16 可解释性五要素） |

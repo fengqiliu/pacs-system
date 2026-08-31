@@ -211,13 +211,19 @@ def percentile(sorted_values, q):
 
 
 class Aggregator:
-    """1 分钟滚动窗口聚合：按 (tenant, metric, bucket) 计算 count/P50/P95/P99。"""
+    """1 分钟滚动窗口聚合：按 (tenant, metric, bucket) 计算 count/P50/P95/P99。
+
+    同时按 SLI-12（阅片器前端稳定性 = 1 - 含错误会话数/总会话数）的定义，
+    额外跟踪"发生过错误的会话"这一集合 —— 只统计错误事件总数不足以算出
+    SLI-12，必须知道错误落在了多少个不同会话上。
+    """
 
     def __init__(self):
         self._lock = threading.Lock()
         self._values = defaultdict(list)
         self._errors = defaultdict(int)
         self._sessions = defaultdict(set)
+        self._error_sessions = defaultdict(set)
 
     def add(self, events):
         with self._lock:
@@ -225,6 +231,8 @@ class Aggregator:
                 key = (e["tenant"], e["metric"], e["study_size_bucket"])
                 if e["event_type"] == "error":
                     self._errors[(e["tenant"], e["metric"])] += 1
+                    if e["session_id"]:
+                        self._error_sessions[e["tenant"]].add(e["session_id"])
                 else:
                     self._values[key].append(e["value"])
                 if e["session_id"]:
@@ -234,25 +242,47 @@ class Aggregator:
         """产出 zabbix_sender 行：<host> <key> <ts> <value>"""
         now = int(now or time.time())
         with self._lock:
-            values, errors, sessions = self._values, self._errors, self._sessions
-            self._values, self._errors, self._sessions = defaultdict(list), defaultdict(int), defaultdict(set)
+            values, errors, sessions, err_sessions = (
+                self._values, self._errors, self._sessions, self._error_sessions)
+            self._values, self._errors = defaultdict(list), defaultdict(int)
+            self._sessions, self._error_sessions = defaultdict(set), defaultdict(set)
 
         lines = []
+
+        # 全局（跨分桶）聚合：不带后缀的 Key，是 SLI-11/12 与 TRG-R01/R05 等
+        # 触发器实际引用的对象。分桶聚合只用于"按检查规模下钻"这一类场景，
+        # 二者都要产出 —— 否则模板里定义的全局监控项永远收不到数据。
+        global_values = defaultdict(list)
+        for (tenant, metric, bucket), vals in values.items():
+            global_values[(tenant, metric)].extend(vals)
+
+        for (tenant, metric), vals in global_values.items():
+            if not vals:
+                continue
+            vals.sort()
+            host = "tenant-%s" % tenant
+            lines.append("%s pacs.rum.%s.count %d %d" % (host, metric, now, len(vals)))
+            for q, name in ((0.5, "p50"), (0.95, "p95"), (0.99, "p99")):
+                lines.append("%s pacs.rum.%s.%s %d %.3f" % (host, metric, name, now, percentile(vals, q)))
+
         for (tenant, metric, bucket), vals in values.items():
             if not vals:
                 continue
             vals.sort()
             host = "tenant-%s" % tenant
-            suffix = "" if bucket == "unknown" else "[%s]" % bucket
-            lines.append("%s pacs.rum.%s.count%s %d %d" % (host, metric, suffix, now, len(vals)))
+            # 分桶恒定加后缀（含 "unknown"）：与全局 Key 用是否有后缀严格区分，不再复用 "unknown → 不带后缀"
+            lines.append("%s pacs.rum.%s.count[%s] %d %d" % (host, metric, bucket, now, len(vals)))
             for q, name in ((0.5, "p50"), (0.95, "p95"), (0.99, "p99")):
-                lines.append("%s pacs.rum.%s.%s%s %d %.3f"
-                             % (host, metric, name, suffix, now, percentile(vals, q)))
+                lines.append("%s pacs.rum.%s.%s[%s] %d %.3f"
+                             % (host, metric, name, bucket, now, percentile(vals, q)))
         for (tenant, metric), cnt in errors.items():
             lines.append("tenant-%s pacs.rum.error.count[%s] %d %d" % (tenant, metric, now, cnt))
         for tenant, sids in sessions.items():
             # 会话数是所有 RUM 指标的置信度分母，触发器必须引用它
             lines.append("tenant-%s pacs.rum.sessions.count %d %d" % (tenant, now, len(sids)))
+        for tenant, sids in err_sessions.items():
+            # SLI-12 的分子：本窗口内至少发生过一次错误的会话数
+            lines.append("tenant-%s pacs.rum.error_sessions.count %d %d" % (tenant, now, len(sids)))
         return lines
 
 
@@ -421,11 +451,49 @@ def selftest():
     }, "hosp-0001", recv_ts=1000.0))
     lines = agg.flush(now=1700000000)
     joined = "\n".join(lines)
-    check("agg-count", "tenant-hosp-0001 pacs.rum.ttfi.count[<100] 1700000000 100" in joined, True)
-    check("agg-p50", "pacs.rum.ttfi.p50[<100] 1700000000 50.000" in joined, True)
-    check("agg-p95", "pacs.rum.ttfi.p95[<100] 1700000000 95.000" in joined, True)
-    check("agg-p99", "pacs.rum.ttfi.p99[<100] 1700000000 99.000" in joined, True)
+    check("agg-bucket-count", "tenant-hosp-0001 pacs.rum.ttfi.count[<100] 1700000000 100" in joined, True)
+    check("agg-bucket-p50", "pacs.rum.ttfi.p50[<100] 1700000000 50.000" in joined, True)
+    check("agg-bucket-p95", "pacs.rum.ttfi.p95[<100] 1700000000 95.000" in joined, True)
+    check("agg-bucket-p99", "pacs.rum.ttfi.p99[<100] 1700000000 99.000" in joined, True)
+    # 全局（不带后缀）聚合：SLI-11/TRG-R01/TRG-R05 引用的正是这组 Key
+    check("agg-global-count", "tenant-hosp-0001 pacs.rum.ttfi.count 1700000000 100" in joined, True)
+    check("agg-global-p95", "tenant-hosp-0001 pacs.rum.ttfi.p95 1700000000 95.000" in joined, True)
     check("agg-sessions", "tenant-hosp-0001 pacs.rum.sessions.count 1700000000 1" in joined, True)
+    check("agg-error-sessions-none", "pacs.rum.error_sessions.count" not in joined, True)  # 该会话无错误事件
+
+    # SLI-12 数据源：一个会话报错、一个会话正常 → error_sessions.count 必须是 1，而非错误事件总数
+    agg3 = Aggregator()
+    ok_events = sanitize_batch({"sid": "s-ok", "route": "/viewer",
+                                "events": [{"e": "study_open", "m": "ttfi", "v": 900}]},
+                               "hosp-0003", recv_ts=3000.0)
+    err_events = sanitize_batch({"sid": "s-err", "route": "/viewer",
+                                 "events": [{"e": "error", "m": "js", "name": "TypeError", "msg": "x"},
+                                            {"e": "error", "m": "webgl_lost"}]},  # 同一会话两次报错
+                                "hosp-0003", recv_ts=3000.0)
+    agg3.add(ok_events)
+    agg3.add(err_events)
+    lines3 = agg3.flush(now=1700000200)
+    joined3 = "\n".join(lines3)
+    check("sli12-error-sessions", "tenant-hosp-0003 pacs.rum.error_sessions.count 1700000200 1" in joined3, True)
+    check("sli12-total-sessions", "tenant-hosp-0003 pacs.rum.sessions.count 1700000200 2" in joined3, True)
+
+    # 多分桶场景：全局聚合必须是跨分桶合并后的分位数，而非任一分桶的照抄
+    agg2 = Aggregator()
+    mixed = (sanitize_batch({"sid": "s-3", "route": "/viewer", "ctx": {"studySizeBucket": "<100"},
+                             "events": [{"e": "study_open", "m": "ttfi", "v": v} for v in range(1, 51)]},
+                            "hosp-0002", recv_ts=2000.0)
+            + sanitize_batch({"sid": "s-4", "route": "/viewer", "ctx": {"studySizeBucket": ">2000"},
+                              "events": [{"e": "study_open", "m": "ttfi", "v": v} for v in range(951, 1001)]},
+                             "hosp-0002", recv_ts=2000.0))
+    agg2.add(mixed)
+    lines2 = agg2.flush(now=1700000100)
+    joined2 = "\n".join(lines2)
+    check("agg-mixed-global-count", "tenant-hosp-0002 pacs.rum.ttfi.count 1700000100 100" in joined2, True)
+    check("agg-mixed-global-p50", "tenant-hosp-0002 pacs.rum.ttfi.p50 1700000100 50.000" in joined2, True)
+    check("agg-mixed-global-p95", "tenant-hosp-0002 pacs.rum.ttfi.p95 1700000100 995.000" in joined2, True)
+    check("agg-mixed-bucket-small", "tenant-hosp-0002 pacs.rum.ttfi.p95[<100] 1700000100 48.000" in joined2, True)
+    check("agg-mixed-bucket-large", "tenant-hosp-0002 pacs.rum.ttfi.p95[>2000] 1700000100 998.000" in joined2, True)
+    check("agg-mixed-sessions", "tenant-hosp-0002 pacs.rum.sessions.count 1700000100 2" in joined2, True)
     check("percentile-empty", percentile([], 0.95), 0.0)
     check("percentile-single", percentile([7.0], 0.5), 7.0)
 
@@ -434,7 +502,7 @@ def selftest():
         for f in failures:
             print(" ✗ " + f)
         return 1
-    print("SELFTEST PASSED — %d 项断言（脱敏 / 路由模板化 / 哈希不可逆 / 白名单与防泄漏 / 聚合分位数）"
+    print("SELFTEST PASSED — %d 项断言（脱敏 / 路由模板化 / 哈希不可逆 / 白名单与防泄漏 / 分桶与全局聚合分位数 / SLI-12 错误会话去重）"
           % checks[0])
     return 0
 

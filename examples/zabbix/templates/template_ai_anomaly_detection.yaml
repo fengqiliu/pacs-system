@@ -1,0 +1,248 @@
+# ---------------------------------------------------------------------------
+# 模板：T-AI-Anomaly-Detection —— AI 异常检测写回（二期，见附录 F 第二部分、ADR-12）
+# 适用：承载被评分原始指标的同一台主机（如租户虚拟主机 tenant-<编码>），
+#       与该指标所属的其他模板（T-TENANT-Profile / T-RUM-Experience 等）共同挂载
+# 依赖：examples/ai/anomaly_detector.py 按分钟级 zabbix_sender 推送
+# 版本基线：Zabbix 7.0
+#
+# 设计要点（ADR-12）：本模板只做"接收异常分数并裁决告警"，不做任何训练或
+# 打分逻辑 —— 那部分完全在 anomaly_detector.py 里，且明确不发送通知，只
+# 写回 Trapper 值。触发器裁决权仍在 Zabbix，从而继承依赖抑制/维护窗口/
+# 升级机制，且可通过下方的 Kill Switch 一键回退到纯静态阈值。
+#
+# 起步范围：本模板只为两个"打样"指标预置完整的监控项与触发器 ——
+#   pacs.ingest.study.rate（F.15 示例给出的 TRG-AI01 原型，强周期业务量）
+#   pacs.view.ttfi.p95    （F.14"缓慢劣化重灾区"，额外接入 drift 检测器）
+# F.14 候选清单中的其余指标（archive.delay.p95、hl7.in.rate、
+# tenant.storage.growth 等）按完全相同的四件套模式（score/upper/lower/
+# status）与本文件同款触发器结构手工追加即可；候选集合小而固定，
+# 不构成需要 LLD 自动发现的规模。
+#
+# ⚠️ Kill Switch 语义（务必在部署时确认，否则一键回退会失效）：
+# {$AI.ENABLED} 必须创建为 Zabbix **全局宏**
+# （Administration → General → Macros），而不是本模板或任何主机上的宏。
+# Zabbix 宏解析优先级为 主机宏 > 模板宏 > 全局宏 —— 若在模板或主机层
+# 也定义了同名宏，全局宏的修改会被覆盖、导致"一键回退"名存实亡。
+# 因此下方 macros 列表里刻意不包含 {$AI.ENABLED}。
+# ---------------------------------------------------------------------------
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 'd0493be3e52e451a8fff8024b9a871fc'
+      name: 'Templates/PACS'
+  templates:
+    - uuid: 'ab353da6bdae4b7f83fd8a5f0f88cf2e'
+      template: 'T-AI-Anomaly-Detection'
+      name: 'PACS AI Anomaly Score Sink (Phase 2)'
+      description: |
+        接收异常检测服务写回的分数/期望区间/模型状态，由普通触发器裁决告警。
+        本模板不产出任何分数 —— 全部数据来自 examples/ai/anomaly_detector.py。
+      groups:
+        - name: 'Templates/PACS'
+      macros:
+        - macro: '{$AI.SCORE.WARN}'
+          value: '80'
+          description: '异常分数告警阈值（0~100），对应稳健 z 分数约 6.4'
+        - macro: '{$AI.MODEL.STALE.MIN}'
+          value: '2880'
+          description: '模型超过该分钟数未更新视为失效（默认 48 小时）'
+      items:
+        # ------------------------- 打样指标 1：检查量（seasonal） -------------------------
+        - uuid: 'df2f8f736e824523a80528f386669a3b'
+          name: 'AI: 异常分数 · 检查量接收速率（季节基线）'
+          type: TRAPPER
+          key: 'pacs.ai.anomaly.score[pacs.ingest.study.rate,seasonal]'
+          value_type: FLOAT
+          history: 90d
+          trends: 400d
+          description: '0~100，由稳健 z 分数映射；|z|≤2 记 0 分，|z|≥8 记满分'
+          tags:
+            - tag: component
+              value: ai-anomaly
+        - uuid: '36311a99c6fb48cc964608b01fabd989'
+          name: 'AI: 期望上界 · 检查量接收速率（季节基线）'
+          type: TRAPPER
+          key: 'pacs.ai.expect.upper[pacs.ingest.study.rate,seasonal]'
+          value_type: FLOAT
+          history: 90d
+          trends: 400d
+          tags:
+            - tag: component
+              value: ai-anomaly
+        - uuid: 'eb7fa53b08a04f85b48cfc4166ac0044'
+          name: 'AI: 期望下界 · 检查量接收速率（季节基线）'
+          type: TRAPPER
+          key: 'pacs.ai.expect.lower[pacs.ingest.study.rate,seasonal]'
+          value_type: FLOAT
+          history: 90d
+          trends: 400d
+          tags:
+            - tag: component
+              value: ai-anomaly
+        - uuid: '0834886c7d4b4ce5899933a56764e67b'
+          name: 'AI: 模型状态 · 检查量接收速率（季节基线）'
+          type: TRAPPER
+          key: 'pacs.ai.model.status[pacs.ingest.study.rate,seasonal]'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 400d
+          description: '0=正常 1=预热中 2=模型失效。预热中或失效时对应分数项不会被推送。'
+          valuemap:
+            name: 'AI model status'
+          tags:
+            - tag: component
+              value: ai-anomaly
+
+        # ------------------------- 打样指标 2：真实 TTFI（seasonal + drift） -------------------------
+        - uuid: 'd895a62f03b34ace84ed1dd080d6cfbc'
+          name: 'AI: 异常分数 · 真实首图时间（季节基线）'
+          type: TRAPPER
+          key: 'pacs.ai.anomaly.score[pacs.view.ttfi.p95,seasonal]'
+          value_type: FLOAT
+          history: 90d
+          trends: 400d
+          tags:
+            - tag: component
+              value: ai-anomaly
+        - uuid: '6988cf3f12364f14b962b249e744a402'
+          name: 'AI: 期望上界 · 真实首图时间（季节基线）'
+          type: TRAPPER
+          key: 'pacs.ai.expect.upper[pacs.view.ttfi.p95,seasonal]'
+          value_type: FLOAT
+          units: s
+          history: 90d
+          trends: 400d
+          tags:
+            - tag: component
+              value: ai-anomaly
+        - uuid: 'f0c24a7b20344cdd9824ffbb6b280481'
+          name: 'AI: 期望下界 · 真实首图时间（季节基线）'
+          type: TRAPPER
+          key: 'pacs.ai.expect.lower[pacs.view.ttfi.p95,seasonal]'
+          value_type: FLOAT
+          units: s
+          history: 90d
+          trends: 400d
+          tags:
+            - tag: component
+              value: ai-anomaly
+        - uuid: 'fe8f7e9885314259ac14fd04b2da8f51'
+          name: 'AI: 模型状态 · 真实首图时间（季节基线）'
+          type: TRAPPER
+          key: 'pacs.ai.model.status[pacs.view.ttfi.p95,seasonal]'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 400d
+          valuemap:
+            name: 'AI model status'
+          tags:
+            - tag: component
+              value: ai-anomaly
+        - uuid: 'c1d795b0d0f54580a93c107ba1fbb155'
+          name: 'AI: 异常分数 · 真实首图时间（缓慢劣化）'
+          type: TRAPPER
+          key: 'pacs.ai.anomaly.score[pacs.view.ttfi.p95,drift]'
+          value_type: FLOAT
+          history: 90d
+          trends: 400d
+          description: '捕捉"三周从 1.2s 漂到 2.4s、始终没越过静态阈值"这类缓慢劣化'
+          tags:
+            - tag: component
+              value: ai-anomaly
+        - uuid: '90b2d83b8d984dfe82fc2b550039184b'
+          name: 'AI: 模型状态 · 真实首图时间（缓慢劣化）'
+          type: TRAPPER
+          key: 'pacs.ai.model.status[pacs.view.ttfi.p95,drift]'
+          value_type: UNSIGNED
+          history: 90d
+          trends: 400d
+          valuemap:
+            name: 'AI model status'
+          tags:
+            - tag: component
+              value: ai-anomaly
+      valuemaps:
+        - uuid: '5be69b0604ce425dbb9fa923402e12b5'
+          name: 'AI model status'
+          mappings:
+            - value: '0'
+              newvalue: 'OK'
+            - value: '1'
+              newvalue: 'Warmup'
+            - value: '2'
+              newvalue: 'Stale'
+      triggers:
+        - uuid: 'afb2eec2d5724170a04e9fcdad29dc14'
+          expression: |
+            min(/T-AI-Anomaly-Detection/pacs.ai.anomaly.score[pacs.ingest.study.rate,seasonal],15m)>{$AI.SCORE.WARN}
+            and last(/T-AI-Anomaly-Detection/pacs.ai.model.status[pacs.ingest.study.rate,seasonal])=0
+            and {$AI.ENABLED}=1
+          name: 'TRG-AI01: 检查量接收速率异常（季节基线）'
+          priority: AVERAGE
+          description: |
+            大屏详情须展示可解释性五要素：实际值/期望区间、偏离程度（z 分数）、
+            判定依据分解、同类医院对比、最近变更事件（见附录 F.16）。
+            {$AI.ENABLED} 为全局宏，置 0 可在 5 分钟内全局回退到纯静态阈值。
+          manual_close: 'YES'
+          tags:
+            - tag: service
+              value: '影像接收'
+            - tag: owner
+              value: sre-team
+            - tag: ai
+              value: 'true'
+            - tag: runbook
+              value: RB-AI-001
+        - uuid: 'b587920927d64687b0f7d595cc96f011'
+          expression: |
+            min(/T-AI-Anomaly-Detection/pacs.ai.anomaly.score[pacs.view.ttfi.p95,seasonal],15m)>{$AI.SCORE.WARN}
+            and last(/T-AI-Anomaly-Detection/pacs.ai.model.status[pacs.view.ttfi.p95,seasonal])=0
+            and {$AI.ENABLED}=1
+          name: 'TRG-AI02: 真实首图时间异常（季节基线）'
+          priority: AVERAGE
+          tags:
+            - tag: service
+              value: '影像调阅'
+            - tag: owner
+              value: sre-team
+            - tag: ai
+              value: 'true'
+            - tag: runbook
+              value: RB-AI-001
+        - uuid: 'e0b03c08c8bc43a2aeaa0e0288b368d5'
+          expression: |
+            min(/T-AI-Anomaly-Detection/pacs.ai.anomaly.score[pacs.view.ttfi.p95,drift],60m)>{$AI.SCORE.WARN}
+            and last(/T-AI-Anomaly-Detection/pacs.ai.model.status[pacs.view.ttfi.p95,drift])=0
+            and {$AI.ENABLED}=1
+          name: 'TRG-AI03: 真实首图时间缓慢劣化'
+          priority: WARNING
+          description: |
+            静态阈值完全漏报的场景（从未越线），因此定级为 Warning 供 SRE 主动巡检，
+            而非打扰值班的紧急告警。60 分钟窗口对应漂移检测本身的低频特性。
+          tags:
+            - tag: service
+              value: '影像调阅'
+            - tag: owner
+              value: sre-team
+            - tag: ai
+              value: 'true'
+        - uuid: '47e4ecdf670d4e7d97ed668a8e172598'
+          expression: |
+            last(/T-AI-Anomaly-Detection/pacs.ai.model.status[pacs.ingest.study.rate,seasonal])=2
+            or last(/T-AI-Anomaly-Detection/pacs.ai.model.status[pacs.view.ttfi.p95,seasonal])=2
+            or last(/T-AI-Anomaly-Detection/pacs.ai.model.status[pacs.view.ttfi.p95,drift])=2
+            or nodata(/T-AI-Anomaly-Detection/pacs.ai.anomaly.score[pacs.ingest.study.rate,seasonal],{$AI.MODEL.STALE.MIN}m)=1
+            or nodata(/T-AI-Anomaly-Detection/pacs.ai.anomaly.score[pacs.view.ttfi.p95,seasonal],{$AI.MODEL.STALE.MIN}m)=1
+          name: 'TRG-AI90: AI 模型失效或长期未更新（监控盲区防护）'
+          priority: WARNING
+          description: |
+            Zabbix 触发器不支持对 pacs.ai.model.status[*] 做参数通配，因此本触发器按
+            当前已接入的具体指标逐条 OR 拼接；新增打样指标时需要同步在此追加一行。
+            该触发器本身独立于 {$AI.ENABLED}：即便 AI 判定被全局关闭，模型陈旧仍应可见。
+          tags:
+            - tag: service
+              value: '监控自身'
+            - tag: impact
+              value: blind-spot
+            - tag: owner
+              value: sre-team

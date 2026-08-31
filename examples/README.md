@@ -24,9 +24,13 @@
 | 路径 | 说明 | 对应章节 |
 | --- | --- | --- |
 | `rum/pacs-rum-sdk.js` | 阅片器 RUM 前端 SDK：TTFI/掉帧/错误埋点、会话级采样、路由模板化与脱敏、断网缓冲、远程 kill switch | F.4 / F.8 |
-| `rum/rum_gateway.py` | RUM 采集网关：白名单校验 → 二次脱敏 → 1 分钟聚合 → `zabbix_sender`；**含 30 项脱敏与聚合自测** | F.5 |
+| `rum/rum_gateway.py` | RUM 采集网关：白名单校验 → 二次脱敏 → 1 分钟聚合（全局 + 分桶双口径）→ `zabbix_sender`；**含 41 项脱敏/聚合/SLI-12 自测** | F.5 |
 | `rum/clickhouse_schema.sql` | RUM 明细表、两个聚合物化视图与 PHI 抽样审计 SQL | F.6 |
 | `ai/anomaly_detector.py` | 异常检测：季节基线 + 群体离群 + 缓慢劣化，输出异常分数回写 Zabbix；**含 29 项合成数据自测** | F.12~F.17 |
+| `zabbix/templates/template_rum_experience.yaml` | 模板 `T-RUM-Experience`：挂载于租户虚拟主机，20 项监控项（含 SLI-11/12）+ 6 条触发器（TRG-R01~R06） | F.7 |
+| `zabbix/templates/template_rum_gateway.yaml` | 模板 `T-RUM-Gateway`：网关自监控，9 项监控项 + 3 条触发器（接收中断/拒绝率/写回阻塞） | F.5 / F.10 面板 13 |
+| `zabbix/templates/template_ai_anomaly_detection.yaml` | 模板 `T-AI-Anomaly-Detection`：AI 分数写回裁决，含 Kill Switch 的全局宏优先级说明 | F.15 / ADR-12 |
+| `grafana/D11-rum-experience.json` | D11 真实用户体验大屏：14 面板，Zabbix（SLI/告警联动）+ ClickHouse（会话级下钻）双数据源 | F.10 |
 
 ```bash
 # 二期示例自测（无需任何外部依赖，可直接跑）
@@ -37,6 +41,12 @@ python3 ai/anomaly_detector.py --selftest
 python3 rum/rum_gateway.py --serve --port 8081
 python3 ai/anomaly_detector.py --score --input series.json --send
 ```
+
+**部署 RUM/AI 模板的两个易错点**：
+1. `T-AI-Anomaly-Detection` 里的 `{$AI.ENABLED}` 必须建为 **Zabbix 全局宏**（Administration → General → Macros），
+   不能建成模板宏或主机宏——Zabbix 的宏优先级是"主机 > 模板 > 全局"，建错层级会让一键回退失效。
+2. `T-RUM-Experience` 的耗时类监控项统一在 Zabbix 侧做 `×0.001` 的 ms→s 换算，因为 SDK/网关按毫秒
+   透传原始值；改动网关的单位约定时务必同步检查这层预处理。
 
 ## 快速验证（POC）
 

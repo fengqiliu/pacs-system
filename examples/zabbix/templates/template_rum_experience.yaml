@@ -1,0 +1,447 @@
+# ---------------------------------------------------------------------------
+# 模板：T-RUM-Experience —— 真实用户体验监控（二期，见附录 F 第一部分）
+# 适用：租户虚拟主机（tenant-<编码>），与 T-TENANT-Profile 挂载于同一台主机
+# 依赖：examples/rum/rum_gateway.py 按 1 分钟窗口 zabbix_sender 推送
+# 版本基线：Zabbix 7.0（导入前请核对目标环境版本号字段）
+#
+# Key 对照（附录 F.7 的示意名 → rum_gateway.py 实际产出的 Key）：
+#   pacs.rum.ttfi.p50/p95/p99      同名（全局，跨全部 study_size_bucket 合并）
+#   pacs.rum.ttfi.p95[{#BUCKET}]   同名（分桶，BUCKET ∈ <100/100-500/500-2000/>2000/unknown；
+#                                   取值固定且基数小，本模板直接列出 5 个具体监控项，不使用 LLD）
+#   pacs.rum.jank_rate             pacs.rum.jank_rate.p95（通用聚合器对每个 metric 统一产出 p50/p95/p99）
+#   pacs.rum.error.rate            Zabbix 侧 Calculated 项，源数据为下方 4 个 error.count[*] Trapper 项
+#   pacs.rum.js_error.count        pacs.rum.error.count[js]
+#   pacs.rum.webgl_lost.count      pacs.rum.error.count[webgl_lost]
+#
+# 单位换算：SDK 的 mark/measure 以毫秒为单位打点，网关不做单位转换直接透传，
+# 因此所有耗时类 Trapper 项在 Zabbix 侧用 Custom multiplier 0.001 转换为秒，
+# 以匹配 SLI-11"≤ 2.5 s"这类秒制口径 —— 这与 T-APP-PACS-Service 里
+# pacs.view.ttfi.p95 的处理方式一致。
+#
+# TRG-R05 的假设：该触发器需要在同一台租户虚拟主机上同时读到合成拨测 TTFI
+# （pacs.synthetic.ttfi）。若合成拨测按共享账号统一执行、不区分租户，
+# 请将该触发器改为引用共享探测主机的固定 Key，或迁移到全局聚合主机。
+# ---------------------------------------------------------------------------
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: '0f21bfa40d3c463eb24669b107d56804'
+      name: 'Templates/PACS'
+  templates:
+    - uuid: '09b4057831a24640bd5d639f487cfed9'
+      template: 'T-RUM-Experience'
+      name: 'PACS RUM Experience (Phase 2)'
+      description: |
+        真实用户体验监控（二期）：接收 rum_gateway.py 推送的租户级 1 分钟聚合值，
+        计算 SLI-11（真实首图体验）与 SLI-12（阅片器前端稳定性）。
+        合规约束：本模板下所有监控项均为脱敏后的聚合数字，不含任何患者/检查标识。
+      groups:
+        - name: 'Templates/PACS'
+      macros:
+        - macro: '{$RUM.TTFI.WARN}'
+          value: '4'
+          description: '真实 TTFI P95 告警阈值（秒），对应 SLI-11 SLO 2.5s 之上留出真实负载余量'
+        - macro: '{$RUM.SESSIONS.MIN}'
+          value: '10'
+          description: '置信度守卫：低于该会话数的分位数/比率类指标不具备统计意义，触发器不生效'
+        - macro: '{$RUM.JANK.WARN}'
+          value: '10'
+          description: '掉帧率告警阈值（%）'
+        - macro: '{$RUM.WEBGL.LOST.WARN}'
+          value: '5'
+          description: 'WebGL 上下文丢失次数阈值（15 分钟窗口，绝对计数，不受会话数门槛约束）'
+        - macro: '{$RUM.SYNTHETIC.OK}'
+          value: '3'
+          description: 'TRG-R05 判定"合成拨测仍正常"的上界（秒）'
+        - macro: '{$RUM.WORKHOURS.START}'
+          value: '080000'
+        - macro: '{$RUM.WORKHOURS.END}'
+          value: '180000'
+        - macro: '{$HIST.RUM}'
+          value: '90d'
+        - macro: '{$TREND.RUM}'
+          value: '750d'
+      items:
+        # ------------------------- 真实 TTFI（全局，SLI-11 锚点） -------------------------
+        - uuid: 'd98edf1e14e042c1835819cc205b5ecb'
+          name: 'RUM: 真实首图时间 P50'
+          type: TRAPPER
+          key: 'pacs.rum.ttfi.p50'
+          value_type: FLOAT
+          units: s
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: rum
+        - uuid: '0af3d5767852416f9eada8f8f57ea1ad'
+          name: 'RUM: 真实首图时间 P95'
+          type: TRAPPER
+          key: 'pacs.rum.ttfi.p95'
+          value_type: FLOAT
+          units: s
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          description: 'SLI-11 锚点：全局（跨全部检查规模分桶）P95'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: rum
+            - tag: sli
+              value: SLI-11
+        - uuid: '9c373f9e055f401385a0d863fbcf6924'
+          name: 'RUM: 真实首图时间 P99'
+          type: TRAPPER
+          key: 'pacs.rum.ttfi.p99'
+          value_type: FLOAT
+          units: s
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: rum
+        - uuid: '9221ff1688984425b82234eacc5b8b74'
+          name: 'RUM: 首图事件样本数'
+          type: TRAPPER
+          key: 'pacs.rum.ttfi.count'
+          value_type: UNSIGNED
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          description: '本窗口参与分位数计算的样本量，用于判断上面三项分位数是否可信'
+          tags:
+            - tag: component
+              value: rum
+
+        # ------------------------- 按检查规模分桶（下钻用，不参与 SLI） -------------------------
+        - uuid: '029da33fdc1942e0a2ac12c91bf992af'
+          name: 'RUM: 首图时间 P95（<100 帧）'
+          type: TRAPPER
+          key: 'pacs.rum.ttfi.p95[<100]'
+          value_type: FLOAT
+          units: s
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: rum
+            - tag: bucket
+              value: '<100'
+        - uuid: '734196fbff0647f68da2cf5fe0b3a1ea'
+          name: 'RUM: 首图时间 P95（100-500 帧）'
+          type: TRAPPER
+          key: 'pacs.rum.ttfi.p95[100-500]'
+          value_type: FLOAT
+          units: s
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: rum
+            - tag: bucket
+              value: '100-500'
+        - uuid: '9c3c9b8f4f0f473880948659fe0bf742'
+          name: 'RUM: 首图时间 P95（500-2000 帧）'
+          type: TRAPPER
+          key: 'pacs.rum.ttfi.p95[500-2000]'
+          value_type: FLOAT
+          units: s
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: rum
+            - tag: bucket
+              value: '500-2000'
+        - uuid: '7e97d5b7ee1446759744e5d1dfd54f84'
+          name: 'RUM: 首图时间 P95（>2000 帧）'
+          type: TRAPPER
+          key: 'pacs.rum.ttfi.p95[>2000]'
+          value_type: FLOAT
+          units: s
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          description: '大检查专项：这类 Study 的 P95 通常显著高于全局均值，是判断"是否只有大检查慢"的关键分桶'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: rum
+            - tag: bucket
+              value: '>2000'
+        - uuid: 'ba3877b7a6124a03a1003efa4c73055f'
+          name: 'RUM: 首图时间 P95（规模未知）'
+          type: TRAPPER
+          key: 'pacs.rum.ttfi.p95[unknown]'
+          value_type: FLOAT
+          units: s
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: rum
+            - tag: bucket
+              value: unknown
+
+        # ------------------------- 整套加载 / 交互 / 掉帧 -------------------------
+        - uuid: 'e97782d782004fd790ab8e370d777095'
+          name: 'RUM: 整套序列加载时间 P95'
+          type: TRAPPER
+          key: 'pacs.rum.study_load.p95'
+          value_type: FLOAT
+          units: s
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: rum
+        - uuid: 'cacf4a79bbbe491ba2fc27ac3d4761ef'
+          name: 'RUM: 交互延迟 INP P95'
+          type: TRAPPER
+          key: 'pacs.rum.inp.p95'
+          value_type: FLOAT
+          units: s
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters: ['0.001']
+          tags:
+            - tag: component
+              value: rum
+        - uuid: '6208640baf8849b5a22b0433bbf7c3af'
+          name: 'RUM: 滚屏掉帧率 P95'
+          type: TRAPPER
+          key: 'pacs.rum.jank_rate.p95'
+          value_type: FLOAT
+          units: '%'
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          description: '连续帧间隔 > 50ms 的占比，按 30s 窗口在客户端计算后上报'
+          tags:
+            - tag: component
+              value: rum
+
+        # ------------------------- 错误与稳定性（SLI-12） -------------------------
+        - uuid: 'a7c59b4a4c20482c87b25622312a9114'
+          name: 'RUM: JS 错误数'
+          type: TRAPPER
+          key: 'pacs.rum.error.count[js]'
+          value_type: UNSIGNED
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          tags:
+            - tag: component
+              value: rum
+        - uuid: 'c5991f1d35774b70beb968a58138ca8d'
+          name: 'RUM: Promise 未捕获拒绝数'
+          type: TRAPPER
+          key: 'pacs.rum.error.count[promise]'
+          value_type: UNSIGNED
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          tags:
+            - tag: component
+              value: rum
+        - uuid: '95a00ea7322441c389089d3d1c25e760'
+          name: 'RUM: WebGL 上下文丢失次数'
+          type: TRAPPER
+          key: 'pacs.rum.error.count[webgl_lost]'
+          value_type: UNSIGNED
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          description: '阅片器最典型的客户端崩溃前兆'
+          tags:
+            - tag: component
+              value: rum
+        - uuid: 'bf743a5163c9416eafb2429f557dc4ca'
+          name: 'RUM: 自定义错误数'
+          type: TRAPPER
+          key: 'pacs.rum.error.count[custom]'
+          value_type: UNSIGNED
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          tags:
+            - tag: component
+              value: rum
+        - uuid: '31e92a221bd24d4386d0175625a2b3a7'
+          name: 'RUM: 会话数'
+          type: TRAPPER
+          key: 'pacs.rum.sessions.count'
+          value_type: UNSIGNED
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          description: '本窗口内的去重会话数，是其余全部 RUM 指标的置信度分母'
+          tags:
+            - tag: component
+              value: rum
+        - uuid: '80f01964522344918efa731f49362c3a'
+          name: 'RUM: 含错误会话数'
+          type: TRAPPER
+          key: 'pacs.rum.error_sessions.count'
+          value_type: UNSIGNED
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          description: 'SLI-12 分子：本窗口内至少发生过一次错误的去重会话数（而非错误事件总数）'
+          tags:
+            - tag: component
+              value: rum
+
+        # ------------------------- 计算型：错误率与 SLI-12 -------------------------
+        - uuid: '5dbab1ad03664bf8ababfcc0e04844a7'
+          name: 'RUM: 前端错误率（15m）'
+          type: CALCULATED
+          key: 'pacs.rum.error.rate'
+          value_type: FLOAT
+          units: '%'
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          delay: '1m'
+          params: |
+            100*(sum(//pacs.rum.error.count[js],15m)+sum(//pacs.rum.error.count[promise],15m)+sum(//pacs.rum.error.count[webgl_lost],15m)+sum(//pacs.rum.error.count[custom],15m))/(sum(//pacs.rum.sessions.count,15m)+0.0001)
+          description: |
+            分母用同一窗口内会话数之和近似"会话-分钟"暴露量（并非严格的窗口内去重会话数），
+            与 TRG-R01 等触发器的置信度守卫保持同一近似口径。
+          tags:
+            - tag: component
+              value: rum
+        - uuid: 'bf2ee3ca34664830b057a04efe58c195'
+          name: 'RUM: 阅片器前端稳定性（SLI-12）'
+          type: CALCULATED
+          key: 'pacs.rum.stability'
+          value_type: FLOAT
+          units: '%'
+          history: '{$HIST.RUM}'
+          trends: '{$TREND.RUM}'
+          delay: '1m'
+          params: |
+            100*(1-sum(//pacs.rum.error_sessions.count,15m)/(sum(//pacs.rum.sessions.count,15m)+0.0001))
+          description: 'SLI-12 = 1 - 含错误会话数/总会话数。同上，分母为近似口径。'
+          tags:
+            - tag: component
+              value: rum
+            - tag: sli
+              value: SLI-12
+      triggers:
+        - uuid: 'bfeba1f46716408184255aa6dcf3b80c'
+          expression: |
+            avg(/T-RUM-Experience/pacs.rum.ttfi.p95,15m)>{$RUM.TTFI.WARN}
+            and avg(/T-RUM-Experience/pacs.rum.sessions.count,15m)>{$RUM.SESSIONS.MIN}
+          recovery_mode: RECOVERY_EXPRESSION
+          recovery_expression: 'avg(/T-RUM-Experience/pacs.rum.ttfi.p95,10m)<{$RUM.TTFI.WARN}*0.8'
+          name: 'TRG-R01: 真实首图体验劣化'
+          priority: AVERAGE
+          description: |
+            置信度守卫：会话数 > {$RUM.SESSIONS.MIN} 才生效，避免夜间小样本 P95 噪声。
+            首查方向：先看 D11 面板 2 的合成拨测对照线 —— 若合成也慢是服务端问题（转 D2/D3）；
+            若合成正常则是真实负载/终端/网络问题，参见附录 F.9 判定矩阵。
+          manual_close: 'YES'
+          tags:
+            - tag: service
+              value: '影像调阅'
+            - tag: sli
+              value: SLI-11
+            - tag: impact
+              value: single-tenant
+            - tag: owner
+              value: sre-team
+            - tag: runbook
+              value: RB-RUM-001
+        - uuid: '23b06d07e75b43f1b21797caf895af3a'
+          expression: |
+            avg(/T-RUM-Experience/pacs.rum.error.rate,15m)>3*trendavg(/T-RUM-Experience/pacs.rum.error.rate,1h:now/h-1d)+1
+            and avg(/T-RUM-Experience/pacs.rum.sessions.count,15m)>{$RUM.SESSIONS.MIN}
+          name: 'TRG-R02: 前端错误率突增'
+          priority: AVERAGE
+          tags:
+            - tag: service
+              value: '影像调阅'
+            - tag: owner
+              value: pacs-app-team
+            - tag: runbook
+              value: RB-RUM-002
+        - uuid: 'fbdc4151c23648b88f24a11f66d8d87b'
+          expression: 'sum(/T-RUM-Experience/pacs.rum.error.count[webgl_lost],15m)>{$RUM.WEBGL.LOST.WARN}'
+          name: 'TRG-R03: 阅片器崩溃前兆（WebGL 上下文丢失）'
+          priority: AVERAGE
+          description: '绝对计数触发，不设会话数门槛 —— 即便只有一两个会话，反复丢失上下文本身已是明确信号'
+          tags:
+            - tag: service
+              value: '影像调阅'
+            - tag: owner
+              value: pacs-app-team
+            - tag: runbook
+              value: RB-RUM-003
+        - uuid: '7fda371c975d475e8a037c83abe590f5'
+          expression: |
+            avg(/T-RUM-Experience/pacs.rum.jank_rate.p95,15m)>{$RUM.JANK.WARN}
+            and avg(/T-RUM-Experience/pacs.rum.sessions.count,15m)>{$RUM.SESSIONS.MIN}
+          name: 'TRG-R04: 滚屏掉帧率超标'
+          priority: WARNING
+          tags:
+            - tag: service
+              value: '影像调阅'
+            - tag: owner
+              value: pacs-app-team
+        - uuid: 'a0749081ce4e4d7092dee69fa9839eca'
+          expression: |
+            avg(/T-RUM-Experience/pacs.rum.ttfi.p95,15m)>{$RUM.TTFI.WARN}
+            and avg(/T-RUM-Experience/pacs.rum.sessions.count,15m)>{$RUM.SESSIONS.MIN}
+            and avg(/T-RUM-Experience/pacs.synthetic.ttfi,15m)<{$RUM.SYNTHETIC.OK}
+          name: 'TRG-R05: RUM 劣化但合成拨测正常（真实负载代价）'
+          priority: AVERAGE
+          description: |
+            合成拨测走的是固定路径，真实负载下才暴露的容量/并发/大 Study 问题只能靠 RUM 发现。
+            路由到交付团队核实院内网络与终端，而非直接派给 SRE。
+          dependencies:
+            - name: 'TRG-R01: 真实首图体验劣化'
+              expression: |
+                avg(/T-RUM-Experience/pacs.rum.ttfi.p95,15m)>{$RUM.TTFI.WARN}
+                and avg(/T-RUM-Experience/pacs.rum.sessions.count,15m)>{$RUM.SESSIONS.MIN}
+              recovery_expression: 'avg(/T-RUM-Experience/pacs.rum.ttfi.p95,10m)<{$RUM.TTFI.WARN}*0.8'
+          tags:
+            - tag: service
+              value: '影像调阅'
+            - tag: impact
+              value: capacity
+            - tag: owner
+              value: delivery-team
+            - tag: runbook
+              value: RB-RUM-005
+        - uuid: 'bd3f21fc2fa34dbc9cd68e31e0ae3f31'
+          expression: |
+            nodata(/T-RUM-Experience/pacs.rum.sessions.count,15m)=1
+            and dayofweek()<6 and time()>{$RUM.WORKHOURS.START} and time()<{$RUM.WORKHOURS.END}
+          name: 'TRG-R06: RUM 数据中断（监控盲区）'
+          priority: AVERAGE
+          description: '工作时段应持续有会话上报；数据中断可能是 SDK 被关闭、网关故障或 Token 失效'
+          tags:
+            - tag: service
+              value: '监控覆盖'
+            - tag: impact
+              value: blind-spot
+            - tag: owner
+              value: sre-team

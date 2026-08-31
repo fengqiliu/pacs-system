@@ -1,0 +1,1195 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_ZABBIX",
+      "label": "Zabbix",
+      "description": "Zabbix 数据源（alexanderzobnin-zabbix-datasource）",
+      "type": "datasource",
+      "pluginId": "alexanderzobnin-zabbix-datasource",
+      "pluginName": "Zabbix"
+    },
+    {
+      "name": "DS_CLICKHOUSE",
+      "label": "ClickHouse RUM",
+      "description": "RUM 明细库（grafana-clickhouse-datasource），指向 pacs_rum 库，见 examples/rum/clickhouse_schema.sql",
+      "type": "datasource",
+      "pluginId": "grafana-clickhouse-datasource",
+      "pluginName": "ClickHouse"
+    }
+  ],
+  "__requires": [
+    {
+      "type": "grafana",
+      "id": "grafana",
+      "name": "Grafana",
+      "version": "11.0.0"
+    },
+    {
+      "type": "datasource",
+      "id": "alexanderzobnin-zabbix-datasource",
+      "name": "Zabbix",
+      "version": "5.0.0"
+    },
+    {
+      "type": "datasource",
+      "id": "grafana-clickhouse-datasource",
+      "name": "ClickHouse",
+      "version": "4.0.0"
+    }
+  ],
+  "uid": "pacs-d11-rum",
+  "title": "D11 · 真实用户体验监控（RUM）",
+  "description": "二期：阅片器真实用户体验。Zabbix 承载 SLI-11/12 与告警联动的分钟级聚合，ClickHouse 承载会话级明细下钻。设计规格见 docs/appendix/F-二期RUM与AI异常检测设计.md F.10。",
+  "tags": [
+    "pacs",
+    "rum",
+    "phase2"
+  ],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "1m",
+      "5m",
+      "15m"
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "tenant",
+        "label": "医院/租户",
+        "type": "query",
+        "datasource": {
+          "type": "alexanderzobnin-zabbix-datasource",
+          "uid": "${DS_ZABBIX}"
+        },
+        "query": "*.tenant.*",
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "refresh": 1,
+        "description": "跨 Zabbix 与 ClickHouse 面板共用同一变量；ClickHouse 侧用 ${tenant:sqlstring} 拼 IN 子句"
+      },
+      {
+        "name": "bucket_min_n",
+        "label": "分桶最小样本数",
+        "type": "custom",
+        "query": "20,50,100",
+        "current": {
+          "text": "20",
+          "value": "20"
+        },
+        "description": "面板 7/9 的下钻表格按该样本量阈值过滤，避免小样本分桶的分位数被当真"
+      },
+      {
+        "name": "session_id",
+        "type": "textbox",
+        "hide": 2,
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "query": "",
+        "description": "由面板 12 的下钻链接通过 URL 参数注入，不在变量选择器中展示"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "真实首图体验 P95（SLI-11）",
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "alexanderzobnin-zabbix-datasource",
+        "uid": "${DS_ZABBIX}"
+      },
+      "description": "跨所选租户的均值；单租户明细见面板 5 与 D5",
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": {
+            "filter": "T/*/租户"
+          },
+          "host": {
+            "filter": "/tenant-.*/"
+          },
+          "item": {
+            "filter": "RUM: 真实首图时间 P95"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "5m",
+                "avg"
+              ]
+            }
+          ]
+        }
+      ],
+      "options": {
+        "graphMode": "area",
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 2,
+          "noValue": "无数据",
+          "links": [
+            {
+              "title": "下钻：分位曲线（面板 5）",
+              "url": "#panel-5"
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#3BA55D",
+                "value": null
+              },
+              {
+                "color": "#F0B429",
+                "value": 2.5
+              },
+              {
+                "color": "#D64545",
+                "value": 4
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "阅片器前端稳定性（SLI-12）",
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 5,
+        "y": 0
+      },
+      "datasource": {
+        "type": "alexanderzobnin-zabbix-datasource",
+        "uid": "${DS_ZABBIX}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": {
+            "filter": "T/*/租户"
+          },
+          "host": {
+            "filter": "/tenant-.*/"
+          },
+          "item": {
+            "filter": "RUM: 阅片器前端稳定性（SLI-12）"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "5m",
+                "avg"
+              ]
+            }
+          ]
+        }
+      ],
+      "options": {
+        "graphMode": "area",
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "noValue": "无数据",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#D64545",
+                "value": null
+              },
+              {
+                "color": "#F0B429",
+                "value": 95
+              },
+              {
+                "color": "#3BA55D",
+                "value": 99.5
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "会话数与含错误会话数（置信度参考）",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 10,
+        "y": 0
+      },
+      "datasource": {
+        "type": "alexanderzobnin-zabbix-datasource",
+        "uid": "${DS_ZABBIX}"
+      },
+      "description": "低于 RUM.SESSIONS.MIN（默认 10）时，上方分位数类面板的数值不具备统计意义",
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": {
+            "filter": "T/*/租户"
+          },
+          "host": {
+            "filter": "/tenant-.*/"
+          },
+          "item": {
+            "filter": "RUM: 会话数"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "5m",
+                "sum"
+              ]
+            }
+          ]
+        },
+        {
+          "refId": "B",
+          "queryType": "0",
+          "group": {
+            "filter": "T/*/租户"
+          },
+          "host": {
+            "filter": "/tenant-.*/"
+          },
+          "item": {
+            "filter": "RUM: 含错误会话数"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "5m",
+                "sum"
+              ]
+            }
+          ]
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRefId",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "会话数"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRefId",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "含错误会话数"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#D64545"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "RUM 采集链路健康",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "datasource": {
+        "type": "alexanderzobnin-zabbix-datasource",
+        "uid": "${DS_ZABBIX}"
+      },
+      "description": "网关自监控（T-RUM-Gateway）：接收速率 / 拒绝率 / 写回速率",
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": {
+            "filter": "SHARED/RUM网关"
+          },
+          "host": {
+            "filter": "/rum-gw-.*/"
+          },
+          "item": {
+            "filter": "RUM 网关: 事件接受速率"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "5m",
+                "sum"
+              ]
+            }
+          ]
+        },
+        {
+          "refId": "B",
+          "queryType": "0",
+          "group": {
+            "filter": "SHARED/RUM网关"
+          },
+          "host": {
+            "filter": "/rum-gw-.*/"
+          },
+          "item": {
+            "filter": "RUM 网关: 总拒绝率"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "5m",
+                "avg"
+              ]
+            }
+          ]
+        }
+      ],
+      "options": {
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "无数据"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRefId",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "接收速率"
+              },
+              {
+                "id": "unit",
+                "value": "ops"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRefId",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "拒绝率"
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#3BA55D",
+                      "value": null
+                    },
+                    {
+                      "color": "#F0B429",
+                      "value": 20
+                    },
+                    {
+                      "color": "#D64545",
+                      "value": 50
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "真实 TTFI 分位曲线（与合成拨测对照）",
+      "description": "两条线的裂口就是\"真实负载代价\"：合成走固定路径，真实分位数暴露并发/大 Study/终端等因素",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "datasource": {
+        "type": "alexanderzobnin-zabbix-datasource",
+        "uid": "${DS_ZABBIX}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": {
+            "filter": "T/*/租户"
+          },
+          "host": {
+            "filter": "/tenant-.*/"
+          },
+          "item": {
+            "filter": "RUM: 真实首图时间 P50"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "1m",
+                "avg"
+              ]
+            }
+          ]
+        },
+        {
+          "refId": "B",
+          "queryType": "0",
+          "group": {
+            "filter": "T/*/租户"
+          },
+          "host": {
+            "filter": "/tenant-.*/"
+          },
+          "item": {
+            "filter": "RUM: 真实首图时间 P95"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "1m",
+                "avg"
+              ]
+            }
+          ]
+        },
+        {
+          "refId": "C",
+          "queryType": "0",
+          "group": {
+            "filter": "T/*/租户"
+          },
+          "host": {
+            "filter": "/tenant-.*/"
+          },
+          "item": {
+            "filter": "RUM: 真实首图时间 P99"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "1m",
+                "avg"
+              ]
+            }
+          ]
+        },
+        {
+          "refId": "D",
+          "queryType": "0",
+          "group": {
+            "filter": "T/*/租户"
+          },
+          "host": {
+            "filter": "/tenant-.*/"
+          },
+          "item": {
+            "filter": "首图渲染耗时"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "5m",
+                "avg"
+              ]
+            }
+          ]
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "无数据",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#3BA55D",
+                "value": null
+              },
+              {
+                "color": "#F0B429",
+                "value": 2.5
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRefId",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "RUM P50"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRefId",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "RUM P95"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRefId",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "RUM P99"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRefId",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "合成拨测 TTFI（对照）"
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    8,
+                    6
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#9AA0A6"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "type": "histogram",
+      "title": "TTFI 分布直方图（看长尾形状）",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "${DS_CLICKHOUSE}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT value AS ttfi_ms FROM pacs_rum.rum_event WHERE metric = 'ttfi' AND event_type = 'study_open' AND $__timeFilter(ts) AND tenant IN (${tenant:sqlstring})",
+          "format": 1
+        }
+      ],
+      "options": {
+        "bucketSize": 200,
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "fillOpacity": 60
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "barchart",
+      "title": "按检查规模分桶的 TTFI P95（定位\"只有大检查慢\"）",
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 12
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "${DS_CLICKHOUSE}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT study_size_bucket, quantile(0.95)(value) AS p95_ms, count() AS n FROM pacs_rum.rum_event WHERE metric = 'ttfi' AND $__timeFilter(ts) AND tenant IN (${tenant:sqlstring}) GROUP BY study_size_bucket HAVING n >= ${bucket_min_n} ORDER BY p95_ms DESC",
+          "format": 1
+        }
+      ],
+      "options": {
+        "orientation": "horizontal",
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "heatmap",
+      "title": "按医院 × 时间的体验热力图（单院劣化一眼可见）",
+      "gridPos": {
+        "h": 7,
+        "w": 16,
+        "x": 8,
+        "y": 12
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "${DS_CLICKHOUSE}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT toStartOfInterval(ts, INTERVAL 15 MINUTE) AS time, tenant, quantile(0.95)(value) AS p95_ms FROM pacs_rum.rum_event WHERE metric = 'ttfi' AND $__timeFilter(ts) GROUP BY time, tenant ORDER BY time",
+          "format": 1
+        }
+      ],
+      "options": {
+        "calculate": false,
+        "yAxis": {
+          "unit": "short"
+        },
+        "color": {
+          "mode": "scheme",
+          "scheme": "RdYlGn",
+          "reverse": true,
+          "min": 500,
+          "max": 6000
+        },
+        "cellGap": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "noValue": "无数据"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "按浏览器 / GPU / 分辨率分组对比（终端兼容性）",
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 19
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "${DS_CLICKHOUSE}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT browser, browser_major, gpu, quantile(0.95)(value) AS p95_ms, count() AS n FROM pacs_rum.rum_event WHERE metric = 'ttfi' AND $__timeFilter(ts) AND tenant IN (${tenant:sqlstring}) GROUP BY browser, browser_major, gpu HAVING n >= ${bucket_min_n} ORDER BY p95_ms DESC LIMIT 30",
+          "format": 1
+        }
+      ],
+      "options": {
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "p95_ms"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "type": "piechart",
+      "title": "网络类型分布",
+      "gridPos": {
+        "h": 7,
+        "w": 4,
+        "x": 8,
+        "y": 19
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "${DS_CLICKHOUSE}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT net_type, uniq(session_id) AS sessions FROM pacs_rum.rum_event WHERE $__timeFilter(ts) AND tenant IN (${tenant:sqlstring}) GROUP BY net_type ORDER BY sessions DESC",
+          "format": 1
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "right"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "掉帧率与交互延迟",
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 19
+      },
+      "datasource": {
+        "type": "alexanderzobnin-zabbix-datasource",
+        "uid": "${DS_ZABBIX}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "0",
+          "group": {
+            "filter": "T/*/租户"
+          },
+          "host": {
+            "filter": "/tenant-.*/"
+          },
+          "item": {
+            "filter": "RUM: 滚屏掉帧率 P95"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "5m",
+                "avg"
+              ]
+            }
+          ]
+        },
+        {
+          "refId": "B",
+          "queryType": "0",
+          "group": {
+            "filter": "T/*/租户"
+          },
+          "host": {
+            "filter": "/tenant-.*/"
+          },
+          "item": {
+            "filter": "RUM: 交互延迟 INP P95"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "aggregateBy"
+              },
+              "params": [
+                "5m",
+                "avg"
+              ]
+            }
+          ]
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRefId",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "掉帧率"
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRefId",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "INP P95"
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "慢会话 Top 50（点击下钻单会话瀑布）",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "${DS_CLICKHOUSE}"
+      },
+      "description": "不含任何检查标识：仅会话串、租户、终端与规模分桶",
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT session_id, tenant, browser, study_size_bucket, max(value) AS ttfi_ms FROM pacs_rum.rum_event WHERE metric = 'ttfi' AND $__timeFilter(ts) AND tenant IN (${tenant:sqlstring}) GROUP BY session_id, tenant, browser, study_size_bucket ORDER BY ttfi_ms DESC LIMIT 50",
+          "format": 1
+        }
+      ],
+      "options": {
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          },
+          "links": [
+            {
+              "title": "查看该会话资源瀑布",
+              "url": "/d/pacs-d11-rum?viewPanel=13&var-session_id=${__data.fields.session_id}"
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ttfi_ms"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "单会话资源瀑布（首图各阶段耗时拆解）",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "${DS_CLICKHOUSE}"
+      },
+      "description": "从面板 12 点击慢会话跳转至此；不含任何检查标识",
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT ts, metric, value AS value_ms, route_template FROM pacs_rum.rum_event WHERE session_id = '${session_id}' ORDER BY ts",
+          "format": 1
+        }
+      ],
+      "options": {
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          },
+          "noValue": "选择面板 12 中的一个会话"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "value_ms"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "前端错误 Top（按类型 / 浏览器）",
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "${DS_CLICKHOUSE}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT error_type, browser, browser_major, sum(cnt) AS total FROM pacs_rum.rum_error_1m WHERE $__timeFilter(ts_min) AND tenant IN (${tenant:sqlstring}) GROUP BY error_type, browser, browser_major ORDER BY total DESC LIMIT 30",
+          "format": 1
+        }
+      ],
+      "options": {
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": []
+      }
+    }
+  ]
+}
